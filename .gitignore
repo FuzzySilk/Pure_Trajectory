@@ -1,0 +1,45 @@
+# Local credentials, including the settings writer's .env.tmp file.
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+
+# Trajectory records, imported material, artifacts, exports, and backups.
+data/
+test-results/
+exports/
+artifacts/
+backups/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.bak
+*.log
+
+# Python environments, generated files, and test/tool caches.
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local editor and operating-system files.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
