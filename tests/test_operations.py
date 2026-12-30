@@ -26,6 +26,26 @@ from test_adaptive import NoAI, active, due, rt, run, spec
 from test_research import settings, QUERY, WEB
 
 
+def test_long_trial_requires_interactive_confirmation(monkeypatch):
+    import io
+    import validate_sustained as trial
+
+    calls = []
+    monkeypatch.setattr(trial, "exercise", lambda directory, mode: calls.append(mode))
+    stream = io.StringIO("START\n")
+    monkeypatch.setattr(trial.sys, "stdin", stream)
+    with pytest.raises(SystemExit) as error:
+        trial.main(["--watch"])
+    assert error.value.code == 2 and not calls
+    monkeypatch.setattr(stream, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    trial.main(["--watch"])
+    assert not calls
+    monkeypatch.setattr("builtins.input", lambda prompt: "START")
+    trial.main(["--watch"])
+    assert calls == ["watch"]
+
+
 def test_offline_trial_resumes_without_a_second_early_action(tmp_path):
     path = tmp_path / "trial"
     first = exercise(path, "once")

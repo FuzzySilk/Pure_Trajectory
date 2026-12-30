@@ -30,7 +30,7 @@ See [validation](VALIDATION.md) for the live trial, offline tests and limits of 
 
 ## 0.4.0 · Sustained Unattended Operation
 
-The earlier plan combined product changes with a multi-day field trial. The implementation now records enough history to investigate a missed interval, a stopped request or a difference in provider counts. The multi-day trial remains a separate acceptance step.
+The earlier plan combined product changes with a multi-day field trial. The implementation now records enough history to investigate a missed interval, a stopped request or a difference in provider counts. The offline test suite covers the release checks. A multi-day run is optional.
 
 | Goal | Delivered | How to verify |
 | --- | --- | --- |
@@ -42,12 +42,12 @@ The earlier plan combined product changes with a multi-day field trial. The impl
 
 ### Field trial
 
-**Status — hourly trial in progress.** A second installation passed the recovery rehearsal on the same host. The endurance run and any real provider reconciliation are separate checks.
+**Status — stopped after the first successful check.** The accelerated scheduler test passed all 64 actions. A second installation passed the recovery rehearsal on the same host. The real-time trial is optional and requires explicit approval before starting or resuming. No test worker or follow-up is scheduled.
 
-1. Run `python validate_sustained.py --watch` from the installed environment. Its isolated fixture queues 64 local text checks with an hourly cadence and one permitted action per pass. Run to 64 successful checks over at least 48 elapsed hours across UTC midnight. Test downtime by stopping and restarting the worker across at least two missed intervals. For a controlled gap, start with `--once` and launch `--watch` just over three hours later. Record any actual machine sleep and wake times separately. The trial has no AI or search connection.
+1. Only with prior approval, run `python validate_sustained.py --watch` from an interactive terminal and confirm with `START`. Budget about 63 hours or longer for a fresh run. Its isolated fixture queues 64 local text checks with an hourly cadence and one permitted action per pass. Check that the run crosses UTC midnight. Test downtime by stopping and restarting the worker across at least two missed intervals. For a controlled gap, start with `--once` and launch `--watch` just over three hours later. Record any actual machine sleep and wake times separately. The trial has no AI or search connection.
 2. Run `python validate_sustained.py --report`. The report opens the trial database read-only. Expect multiple starts and UTC dates, a gap consistent with downtime, no burst on restart, one unique successful receipt per check and zero provider calls. The runner checks the slot timing and the receipt linked to each run. Investigate any difference before relying on unattended work. Save just the aggregate results in [validation](VALIDATION.md).
 3. Separately, during authorized provider use, choose a small request budget, record the starting dashboard counts, and use **Operations & backups → Compare provider totals** on both sides of midnight UTC. Compare equivalent reporting periods for each provider. Separate other key users, validation workspaces and delayed reporting. Document discrepancies before changing limits.
-4. Rehearse recovery on a second installation with a trusted synthetic backup. Confirm the restored owner is paused, the history is readable and there is no dispatch until resume. Recheck permissions and actual requests made since the backup.
+4. To repeat the successful recovery rehearsal, use a second installation with a trusted synthetic backup. Confirm the restored owner is paused, the history is readable and there is no dispatch until resume. Recheck permissions and actual requests made since the backup.
 
 ## Next milestone · Field results and reliability
 

@@ -1,6 +1,7 @@
 """Resumable, offline exercise for sleep, process restarts and UTC day changes."""
 import argparse
 import json
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -145,12 +146,24 @@ def exercise(directory, mode):
         worker.shutdown()
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     for option in ("once", "watch", "report"):
         mode.add_argument("--" + option, dest="mode", action="store_const", const=option)
+    selected = parser.parse_args(argv).mode
     try:
-        exercise(DIRECTORY, parser.parse_args().mode)
-    except KeyboardInterrupt:
-        print("Stopped. Run --watch again to continue.")
+        if selected == "watch":
+            if not sys.stdin or not sys.stdin.isatty():
+                parser.error("The multi-day trial requires confirmation in an interactive terminal.")
+            answer = input("64 hourly checks take about 63 hours or longer. Type START to run or resume: ")
+            if answer.strip() != "START":
+                print("Trial cancelled.")
+                return
+        exercise(DIRECTORY, selected)
+    except (KeyboardInterrupt, EOFError):
+        print("Trial stopped.")
+
+
+if __name__ == "__main__":
+    main()

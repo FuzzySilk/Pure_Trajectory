@@ -166,7 +166,9 @@ Run `python validate_adaptation.py --live` only if you want the optional live pr
 
 The optional `python validate_research.py --live` exercise uses synthetic sensor data and up to seven billable model requests in a separate temporary database. It disables web search for the exercise.
 
-For the offline endurance exercise, run `python validate_sustained.py --once` to create an isolated workspace under `data/sustained-trial/` and check the first action. Run `python validate_sustained.py --watch` to continue hourly until 64 checks have completed. Stop with Ctrl+C and restart with the same command. Use `--report` for the current totals. It never reads your application settings or uses a provider. See [the trial protocol](ROADMAP.md#field-trial) for what to verify.
+For a short offline check, run `python validate_sustained.py --once`. It creates a separate workspace under `data/sustained-trial/` and checks one due action. Use `--report` to read totals. Neither command starts a background trial or uses a provider.
+
+**Optional multi-day trial.** A fresh 64-check run takes about 63 hours or longer. Starting or resuming it requires explicit approval. The `--watch` command asks you to type `START` in an interactive terminal. Ctrl+C stops it. The normal test suite uses an accelerated clock for this scenario. See [the trial protocol](ROADMAP.md#field-trial).
 
 ## Source layout
 
