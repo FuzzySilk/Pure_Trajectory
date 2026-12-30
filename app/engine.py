@@ -116,8 +116,16 @@ class Engine:
 
     def _stop_runs(self, conn, tid):
         conn.execute("UPDATE runs SET status='cancelled',finished_at=? WHERE trajectory_id=? AND status='running'", (now(), tid))
-        # Local artifact generation is retryable: no external writes have been sent.
-        conn.execute("UPDATE actions SET status='queued' WHERE trajectory_id=? AND status='running'", (tid,))
+        self.recover_actions(conn, tid)
+
+    @staticmethod
+    def recover_actions(conn, tid):
+        # A reserved search may already have reached Brave when a worker stops.
+        # Only an explicit retry may issue another request for that action.
+        conn.execute("""UPDATE actions SET status=CASE WHEN EXISTS (
+                        SELECT 1 FROM search_calls s WHERE s.action_id=actions.id)
+                        THEN 'failed' ELSE 'queued' END
+                        WHERE trajectory_id=? AND status='running'""", (tid,))
 
     def cancel(self, tid, reason):
         with self.store.connection(write=True) as conn:
@@ -140,6 +148,11 @@ class Engine:
 
     @staticmethod
     def tool_input(conn, tid, spec):
+        if spec.output_of:
+            artifact = conn.execute("SELECT * FROM artifacts WHERE trajectory_id=? AND action_id=?", (tid, spec.output_of)).fetchone()
+            if not artifact:
+                raise EngineError("The preceding step has no output yet.")
+            return dict(artifact, name=artifact["title"], source_ids=json.loads(artifact["source_ids"]))
         if not spec.input_id:
             return None
         source = conn.execute("SELECT * FROM sources WHERE trajectory_id=? AND id=?", (tid, spec.input_id)).fetchone()
@@ -157,8 +170,21 @@ class Engine:
         completed = {r[0] for r in conn.execute("SELECT id FROM actions WHERE trajectory_id=? AND status='done'", (row["id"],))}
         existing = conn.execute("SELECT spec FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence','failed')", (row["id"],)).fetchall()
         capacity_used = sum(json.loads(item[0])["estimated_hours"] for item in existing)
-        for action in plan.actions:
-            self.tool_input(conn, row["id"], action)
+        for index, action in enumerate(plan.actions):
+            if action.input_step:
+                if action.input_step > index:
+                    raise EngineError("A plan input must reference an earlier step.", 422)
+                upstream = plan.actions[action.input_step - 1].capability
+            elif action.output_of:
+                previous = self.action(conn, row["id"], action.output_of)
+                if previous["status"] in ("skipped", "cancelled"):
+                    raise EngineError("The selected step was skipped or cancelled.", 422)
+                upstream = ActionSpec.parse_raw(previous["spec"]).capability
+            else:
+                upstream = None
+                self.tool_input(conn, row["id"], action)
+            if upstream and (upstream in (Tool.HUMAN, Tool.WEB) or action.capability == Tool.TABLE):
+                raise EngineError("The requested step does not provide a compatible artifact.", 422)
             if not set(action.criterion_ids) <= criteria:
                 raise EngineError("A plan references an unknown completion criterion.", 422)
             if not set(action.depends_on) <= completed:
@@ -173,6 +199,8 @@ class Engine:
         self.validate_plan(conn, row, plan)
         action_ids = []
         for action in plan.actions:
+            if action.input_step:
+                action = action.copy(update={"output_of": action_ids[action.input_step - 1], "input_step": None})
             action_ids.append(uid("act"))
             conn.execute("INSERT INTO actions(id,trajectory_id,version,generation,spec,status,created_at) VALUES(?,?,?,?,?,'queued',?)", (action_ids[-1], row["id"], row["version"], row["generation"], action.json(), now()))
         conn.execute("UPDATE trajectories SET strategy=?,activity='ready',updated_at=? WHERE id=?", (plan.strategy, now(), row["id"]))
@@ -209,6 +237,10 @@ class Engine:
             self.store.event(conn, tid, "action_executed", "User recorded execution: " + spec.title)
 
     def check_dependencies(self, conn, tid, spec):
+        if spec.output_of:
+            upstream = self.action(conn, tid, spec.output_of)
+            if upstream["status"] not in ("awaiting_evidence", "done"):
+                raise EngineError("Wait for the preceding output or skip this dependent action.")
         for dependency in spec.depends_on:
             if self.action(conn, tid, dependency)["status"] != "done":
                 raise EngineError("An action prerequisite is no longer complete. Resolve it before executing this step.")
@@ -250,6 +282,22 @@ class Engine:
             status = "awaiting_evidence" if verdict["verdict"] == "unresolved" else "done"
             conn.execute("UPDATE actions SET status=? WHERE id=?", (status, action["id"]))
 
+    def research_note(self, tid, aid, request):
+        from .research import public_url
+        if not public_url(request.url):
+            raise EngineError("Enter a valid HTTP or HTTPS source URL.", 422)
+        with self.store.connection(write=True) as conn:
+            self.require(conn, tid, ("COMMITTED",))
+            action = self.action(conn, tid, aid)
+            if ActionSpec.parse_raw(action["spec"]).capability != Tool.WEB or not action["executed_at"]:
+                raise EngineError("A source note must reference an executed search.")
+            oid = uid("obs")
+            text = "Reviewed source: " + request.url + "\n" + request.note
+            conn.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)",
+                         (oid, tid, aid, None, text, None, None, "human", now()))
+            self.store.event(conn, tid, "observation", text)
+            return oid
+
     def lesson_decision(self, tid, lid, decision):
         if decision not in ("accepted", "rejected"):
             raise EngineError("Invalid lesson decision.", 422)
@@ -280,7 +328,7 @@ class Engine:
                 measures = [item for item in evidence if item["metric"] == criterion.metric and item["value"] is not None]
                 if not measures:
                     raise EngineError("No matching metric measurement was supplied.", 422)
-                latest = conn.execute("SELECT * FROM observations WHERE trajectory_id=? AND metric=? AND value IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1", (tid, criterion.metric)).fetchone()
+                latest = conn.execute("SELECT * FROM observations WHERE trajectory_id=? AND metric=? AND value IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1", (tid, criterion.metric)).fetchone()
                 if latest["id"] not in request.evidence_ids:
                     raise EngineError("Include the latest measurement for this metric so earlier results cannot hide newer evidence.", 422)
                 value = latest["value"]
@@ -295,7 +343,7 @@ class Engine:
             row = self.require(conn, tid, ("COMMITTED",))
             definition = Definition.parse_raw(row["definition"])
             for criterion in definition.criteria:
-                assessment = conn.execute("SELECT * FROM assessments WHERE trajectory_id=? AND criterion_id=? AND version=? ORDER BY created_at DESC,id DESC LIMIT 1", (tid, criterion.id, row["version"])).fetchone()
+                assessment = conn.execute("SELECT * FROM assessments WHERE trajectory_id=? AND criterion_id=? AND version=? ORDER BY created_at DESC,rowid DESC LIMIT 1", (tid, criterion.id, row["version"])).fetchone()
                 if not assessment or not assessment["satisfied"]:
                     raise EngineError("Completion is not established: " + criterion.description)
                 # New evidence since assessment requires reconsideration, rather than hiding contradictions.

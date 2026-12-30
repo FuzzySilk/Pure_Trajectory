@@ -17,18 +17,27 @@ The original three builds covered commitment, adaptation and long-running work. 
 
 See [validation](VALIDATION.md) for the live trial, offline tests and limits of the evidence.
 
-## Next milestone · Verify adaptation across domains
+## 0.3.0 · Research & Evidence
 
-1. **Test a second kind of goal.** Start with a small CSV and a data-quality problem. Save the first prediction, introduce a conflicting measurement and verify that the following analysis changes for a traceable reason. Record failures as well as successes.
-2. **Test unattended operation over time.** Run a full schedule across restarts, an exhausted provider budget and a mid-run interruption. Check for repeated charges, duplicate outputs or a lost commitment. Verify restoring a backup on a clean installation.
-3. **Improve evidence selection.** Retrieve relevant older evidence when the context window is full. Track review coverage explicitly for long histories and avoid relying on a recent excerpt alone.
-4. **Make next actions easier to coordinate.** Support dependencies within a proposed plan, with explicit references to the output of an earlier step. Retain the prediction and permissions check before dispatch.
+| Goal | Implementation | How to verify |
+| --- | --- | --- |
+| Test another domain | A sensor CSV with one missing reading, a missed prediction and a revised report | Inspect the changed decision, actual report and independent text check in [validation](VALIDATION.md). |
+| Recover scheduled work | Separate search budget, durable reservations and explicit retry after an interrupted request | Simulate due reviews across a restart, exhaust the limit, restore the test database and resume. |
+| Review longer histories | Bounded selection of recent, older, relevant and pending evidence with visible coverage | Follow a 122-observation backlog until every ID appears in review and older relevant evidence remains available. |
+| Connect actions | Store a planned output reference and resolve its artifact at dispatch | Run an analysis and a check on that analysis in one pass. Reject invalid or out-of-scope references. |
+| Research public information | Optional Brave Search, exact automatic query approvals, ephemeral previews and user findings with URLs | Inspect a proposed query, open a source and save a finding. Check that raw results remain out of exports. |
+| Read documents | Extract page-labelled text locally from a PDF | Confirm that mixed pages retain their numbers and an image-only file asks for OCR. |
 
-These are proposed follow-ups. No deadline is set.
+## Next milestone · Validate sustained use
+
+1. Repeat the live sensor trial with the restricted evaluation schema. Confirm the proposed report, linked check, lesson attribution and successful final review before tagging this build.
+2. Run an actual multi-day trial across sleep, restart and a UTC budget rollover. Compare local request records with provider usage and document any gaps.
+3. Test research with conflicting original sources. Check attribution and how uncertainty affects the next action. Evaluate retrieval when the relevant information is on a late PDF page.
+4. Add a guided backup and restore workflow with an integrity check, a preview of the restored commitment and rollback on failure.
 
 ## Later extensions
 
-- Add PDF and image intake, then a read-only research adapter with source provenance.
+- Add image input and optional OCR with visible extraction confidence.
 - Add a user-selected project folder with scoped access, previews, and recovery before allowing file changes. Design separate approvals and reconciliation for messages or external submissions.
 - Add reusable templates, explicit promotion of selected lessons and versioned amendments within a fixed outcome.
 - Consider service integrations only after each operation has a concrete permission model, error handling and duplicate-prevention tests.

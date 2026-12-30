@@ -2,11 +2,11 @@
 
 A dynamic AI planning and execution engine that pursues one goal at a time, compares predictions with real outcomes, and adapts through evidence. It stays committed until completion or cancellation, then becomes available for the next goal.
 
-**Version 0.2.0 · Adaptive Execution** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
+**Version 0.3.0 · Research & Evidence (development build)** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
 
 You can run a single tool, start a bounded pass or opt into scheduled execution for one trajectory. Select the tools it may use and how many steps it can take. Human tasks, lesson decisions and final acceptance stay with you.
 
-**Upgrading from 0.1** — Stop the old server and back up the data directory before the first launch. Version 0.2 adds tables automatically. Existing commitments and records are preserved. Automatic tool permissions start empty. Restore the backup if you need to return to 0.1. No new dependencies are required.
+**Upgrading from 0.1 or 0.2** — Stop the old server and back up the data directory. Install the updated requirements in the existing environment for PDF support. The first launch adds tables automatically. Existing commitments, records and tool grants are preserved. Web search starts without automatic permission. Restore the backup if you return to an earlier version.
 
 ## Start
 
@@ -39,17 +39,32 @@ Open **Settings & connection** and enter an Anthropic API key. The default model
 
 Alternatively, copy `.env.example` to `.env` and fill in the key. Environment variables take precedence on startup. The application does not read or copy credentials from `trajectory_poc`.
 
-The key stays in this project's `.env`, which is ignored by Git. It is never included in the browser's settings response or a trajectory export. When you choose AI work, that trajectory's context is sent to Anthropic. API usage is billed to your account. The default limit is 50 model requests per UTC day; change it in Settings. Failed provider requests count toward the limit. Token usage is recorded in the timeline.
+The key stays in this project's `.env`, which is ignored by Git. It is never included in the browser's settings response or a trajectory export. When you choose AI work, that trajectory's context is sent to Anthropic. API usage is billed to your account. The default limit is 50 model requests per UTC day; change it in Settings. Failed provider requests count toward the limit. An invalid structured response can trigger one additional model request for correction within the same budget. Token usage is recorded in the timeline.
 
 Without a key, you can use the complete manual workflow: define a goal, commit, add actions and predictions, record evidence, propose and accept lessons, assess completion, and cancel or finish. The application does not substitute simulated AI answers when a key is missing.
 
+## Research and evidence
+
+**Search the web** is optional. Set `BRAVE_SEARCH_API_KEY` in the project's local `.env` and restart. Settings shows whether a key is configured. Use `TRAJECTORY_DAILY_SEARCH_LIMIT` to adjust the default of 20 requests per UTC day across this database. A request consumes the allowance when reserved, including a failed or interrupted attempt. See the [Brave Web Search documentation](https://api-dashboard.search.brave.com/documentation/services/web-search) and [service terms](https://api-dashboard.search.brave.com/documentation/resources/terms-of-service).
+
+1. Choose **Add action → Search the web**, or review a proposed search in the plan. Enter a public query of up to 240 characters and 75 words. Leave out private details.
+2. Select **Review search** and verify the exact text before sending. Brave receives the query and search options. The application keeps the key on the server.
+3. Select **View results**, open a source in your browser and verify it. Use **Record a finding** to save your own observation with its URL. **Record result** lets you judge the prediction. A result count alone does not establish a claim.
+4. For automatic passes, choose **Search the web** under **Choose tools** and enter up to ten exact queries, one per line. Each approval applies to matching actions for this trajectory. New or changed queries wait for review. Scheduling still requires a cadence and the scheduled execution switch.
+
+Up to five links appear per query. The server keeps previews in memory for up to 15 minutes and clears them on restart or closure. Exports contain your queries, request history, result counts and saved findings. Raw previews stay out of the database and AI context. Your saved notes and queries can be included in future AI requests.
+
+**Import a PDF** by dropping it into a new goal or using **Evidence & lessons → Add material**. Local extraction accepts unlocked PDFs with selectable text, up to 4 MB, 100 pages and 250,000 extracted characters. Page labels and markers for blank pages are retained in a text source. The binary stays out of the database. Apply OCR separately to scanned documents. Review the extracted text before relying on complex layouts or tables. With AI configured, creating a goal automatically sends bounded excerpts for preparation.
+
+**Review longer histories.** Evidence & lessons shows how many observations have been included in AI reviews. The model can receive excerpts. Pending observations are processed in batches before replanning. Full records stay in the local database.
+
 ## Use a trajectory
 
-1. Describe the outcome on the opening screen. Add supporting `.txt`, `.md`, `.markdown`, `.csv`, or `.json` files by selecting or dropping them into the input area.
+1. Describe the outcome on the opening screen. Add supporting `.txt`, `.md`, `.markdown`, `.csv`, `.json`, or `.pdf` files by selecting or dropping them into the input area.
 2. With AI configured, the program proposes a definition from the request and sources. Review its outcome, current/desired state, criteria, questions, gaps, constraints, milestones, capability needs, and optional capacity. You can also edit the definition manually.
 3. Answer any questions about your requirements, then select **Start trajectory**. Only one trajectory can own the engine. You can save other goals as drafts.
 4. Select **Plan next cycle**, or **Add action** to enter a known step. AI planning includes a separate critic pass; material concerns trigger a revision and another review. Invalid plans are rejected.
-5. For human steps, select **I did this** only after performing the action. For program steps, select **Run tool** or **Create artifact**. The program produces a downloadable Markdown artifact from supplied material. Neither action declares that the terminal goal is complete.
+5. For human steps, select **I did this** only after performing the action. Select **Run tool** or **Create artifact** for Markdown outputs, or **Review search** for a web query. You verify the terminal goal separately.
 6. Select **Record result** when evidence arrives. Compare the result to the original prediction, or leave it unresolved. General observations can also be recorded without an action. Optional numeric measurements support metric criteria.
 7. Use **Evaluate** for AI evaluation and lesson proposals. You accept or reject lessons. The next plan receives accepted lessons from this trajectory and records which decision each applied lesson changed. Evidence may also produce an explicitly labeled AI assessment of current state and remaining gaps; the original definition stays intact.
 8. Work through or skip open actions before asking for the next plan. Runs may finish while results are pending. Unobserved outcomes remain unknown.
@@ -69,11 +84,14 @@ Without a key, you can use the complete manual workflow: define a goal, commit, 
 | Summarize CSV | A comma-separated CSV with a header and up to 100 columns. Counts rows and blank cells and reports min, mean and max for numeric columns. |
 | Draft or revise | AI uses source and artifact excerpts. Optional draft checks apply to every draft for this trajectory. A failed check triggers one corrective attempt within the model budget. Review notes stay separate from the download. |
 | Analyze sources | AI compares the supplied material and creates a Markdown analysis with source references. |
+| Search the web | One approved public query to Brave. Review temporary links and save findings with source URLs. |
 | Human action | You perform the work and record the outcome. The engine cannot dispatch it automatically. |
 
 **Choose tools** applies only to that trajectory. Clear the selections to disable automatic dispatch. You can always start a single action yourself. Local tools operate on stored inputs, without a model or access to arbitrary file paths. Selecting an AI tool permits that tool to use Anthropic even if AI review is off.
 
 **Run a pass** executes up to the selected number of queued program actions (one to five). Enable AI review to evaluate new observations and propose a plan when there is no open work. If a lesson needs a decision, open **Evidence & lessons** and accept or reject it. An unmet text rule stops the remaining steps in the pass. Check the next suggested action, model calls and history under **Timeline**.
+
+**Connect steps.** Check text and Find passages can use a planned output. For example, queue a draft, then select it as the planned input to a text check. Approve both tools for a two-action pass. The check reads the actual draft as soon as it exists. The draft still needs outcome review.
 
 **Review the result.** Creating a document only establishes that an output exists. You can record feedback, use an output as input for another local check or add general evidence. Subsequent planning receives approved lessons and recent draft excerpts. The current approach can show its previous strategy and which evidence changed a decision.
 
@@ -81,7 +99,7 @@ Without a key, you can use the complete manual workflow: define a goal, commit, 
 
 Choose a cadence under **Review cadence**. The default is manual. Select **Use AI for reviews and planning** to allow new evidence to trigger AI reviews and a new plan when the queue is empty. This setting is shared with on-demand passes. New trajectories start with AI reviews off. Existing 0.1 schedules retain AI reviews until you change the setting. To run permitted actions on a schedule, also enable **Run these tools on each scheduled review** in **Manage tools**. For offline scheduled execution select only local tools and leave AI review off. Switching the cadence back to manual turns scheduled dispatch off. Pausing keeps the commitment and stops new work.
 
-The application must remain running for scheduled reviews. The schedule persists across restarts. Runs have a 15-minute recovery lease, a maximum of eight provider calls, and a 90-second request timeout. If a process is lost, expired runs become interrupted and the same commitment can resume. Pausing or cancelling fences off late results immediately. Because the available program actions only create local database artifacts, retrying them cannot repeat an external submission.
+The application must remain running for scheduled reviews. The schedule persists across restarts. Runs have a 15-minute recovery lease, a maximum of eight model calls, a 90-second model timeout and a separate 20-second search timeout. If a process is lost, expired runs become interrupted and the same commitment can resume. Pausing or cancelling fences off late results immediately. An interrupted search may already have used provider quota. It requires explicit review before retrying.
 
 ## What this version can do
 
@@ -98,11 +116,11 @@ The application must remain running for scheduled reviews. The schedule persists
 
 ## Current limits
 
-PDF/image parsing, browsing, repository execution, email, external submissions, and other service integrations are not implemented. The capability list makes missing needs visible; they require a human step or an additional adapter. No capability is acquired merely because a model proposes it.
+Image interpretation, OCR, automatic reading of linked pages, repository execution, email and external submissions require a human step or an additional adapter. No capability is acquired merely because a model proposes it.
 
 Domain-specific entity schemas, shared lesson promotion, active definition amendments and external actions are future extensions. The present workflow uses general sources, milestones, actions, observations, metrics, and lessons. It does not need job-search fields or templates.
 
-Model context is bounded: source excerpts are marked explicitly, recent work/evidence and up to 30 accepted lessons are supplied, and requests exceeding 180,000 context characters are refused. Original records remain intact. This is not yet a retrieval system for arbitrarily large knowledge bases.
+Model context includes marked source excerpts, recent work, selected older evidence and up to 30 accepted lessons. Requests exceeding 180,000 context characters are refused. Original records remain intact. This is not yet a retrieval system for arbitrarily large knowledge bases.
 
 An isolated live writing trial produced a 16-word notice after an initial 30-word example missed its length and wording requirements. The trial is a single controlled example. See [the validation record](VALIDATION.md) for the earlier failure, exact scope and limitations.
 
@@ -120,6 +138,7 @@ For a complete backup, stop the application and copy the entire `data` directory
 .\.venv\Scripts\python.exe -m pytest -q tests
 node --check app/ui/app.js
 node --check app/ui/execution.js
+node --check app/ui/research.js
 ```
 
 Node.js is only needed for the optional JavaScript syntax check; the application has no frontend build step. On macOS or Linux, use `.venv/bin/python` for the test command.
@@ -130,10 +149,15 @@ See [VALIDATION.md](VALIDATION.md) for the build's verification record and [the 
 
 Run `python validate_adaptation.py --live` only if you want the optional live provider exercise. It sends a fictional seed swap example to the configured Anthropic account and uses a temporary database. It makes up to eight billable requests per invocation, subject to the configured lower limit. That test database has its own counter, separate from the installed application's daily usage. It leaves your active trajectory untouched.
 
+The optional `python validate_research.py --live` exercise uses synthetic sensor data and up to seven billable model requests in a separate temporary database. It disables web search for the exercise.
+
 ## Source layout
 
 ```text
 app/capabilities.py Tool registry and local text, search and CSV handlers
+app/research.py     Brave search, transient previews and request limits
+app/evidence.py     Observation selection and review backlog
+app/pdf_text.py     Page-labelled PDF extraction worker
 app/models.py       Validated definitions, plans, observations, evaluations
 app/storage.py      Canonical records, constraints, immutable history
 app/engine.py       Lifecycle, ownership, action/evidence/completion rules

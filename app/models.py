@@ -103,6 +103,8 @@ class ActionSpec(Contract):
     lessons_applied: List[LessonUse] = Field(default_factory=list, max_items=10)
 
     input_id: Optional[Key] = None
+    output_of: Optional[Key] = None
+    input_step: Optional[conint(strict=True, ge=1, le=7)] = None
     query: Optional[Short] = None
     max_words: Optional[conint(strict=True, gt=0, le=250000)] = None
     required_phrases: List[Short] = Field(default_factory=list, max_items=20)
@@ -110,12 +112,18 @@ class ActionSpec(Contract):
     @root_validator(skip_on_failure=True)
     def tool_arguments(cls, values):
         tool = REGISTRY[values["capability"]]
+        refs = sum(values.get(name) is not None for name in ("input_id", "output_of", "input_step"))
+        if refs != int("input_id" in tool.fields):
+            if "input_id" in tool.fields:
+                raise ValueError(f"{tool.name} needs exactly one input reference.")
+            raise ValueError(f"{tool.name} takes no input_id, input_step or output_of.")
+        if values["capability"] == Tool.WEB and len((values.get("query") or "").split()) > 75:
+            raise ValueError("Search queries must be at most 75 words.")
         for arg in ("input_id", "query", "max_words", "required_phrases"):
             if values.get(arg) and arg not in tool.fields:
                 raise ValueError(f"{arg} is not supported by {tool.name}.")
-        for arg in ("input_id", "query"):
-            if arg in tool.fields and not values.get(arg):
-                raise ValueError(f"{tool.name} requires {arg}.")
+        if "query" in tool.fields and not values.get("query"):
+            raise ValueError(f"{tool.name} requires a query.")
         if values["capability"] == Tool.CHECK:
             if not (values["max_words"] or values["required_phrases"]):
                 raise ValueError("Specify a word limit or at least one required phrase.")
@@ -135,6 +143,7 @@ class ExecutionPolicy(Contract):
     max_actions: conint(strict=True, ge=1, le=5) = 2
     scheduled: StrictBool = False
     review_with_ai: StrictBool = False
+    search_queries: List[Short] = Field(default_factory=list, max_items=10)
     max_words: Optional[conint(strict=True, gt=0, le=250000)] = None
     required_phrases: List[Short] = Field(default_factory=list, max_items=20)
 
@@ -143,6 +152,10 @@ class ExecutionPolicy(Contract):
         tools = values["tools"]
         if Tool.HUMAN in tools or len(tools) != len(set(tools)):
             raise ValueError("Choose distinct program tools only.")
+        if Tool.WEB in tools and not values["search_queries"]:
+            raise ValueError("List the exact public queries approved for automatic search.")
+        if any(len(q.split()) > 75 for q in values["search_queries"]):
+            raise ValueError("A search query cannot exceed 75 words.")
         if values["scheduled"] and not tools:
             raise ValueError("Choose at least one tool for scheduled execution.")
         return values
@@ -197,11 +210,14 @@ class StateAssessment(Contract):
     evidence_ids: List[Key] = Field(..., min_items=1, max_items=30)
 
 
-class Evaluation(Contract):
+class EvidenceReview(Contract):
     summary: Text
-    verdicts: List[Verdict] = Field(default_factory=list, max_items=30)
     lessons: List[LessonProposal] = Field(default_factory=list, max_items=3)
     state_assessment: Optional[StateAssessment] = None
+
+
+class Evaluation(EvidenceReview):
+    verdicts: List[Verdict] = Field(default_factory=list, max_items=30)
 
 
 class ArtifactOutput(Contract):
@@ -225,6 +241,16 @@ class ReasonInput(Contract):
 class ScheduleInput(Contract):
     review_with_ai: Optional[StrictBool] = None
     minutes: int = Field(..., ge=0, le=10080)
+
+
+class PDFInput(Contract):
+    name: Short
+    encoded: constr(min_length=4, max_length=5600000)
+
+
+class ResearchNote(Contract):
+    url: constr(strip_whitespace=True, min_length=1, max_length=2048)
+    note: Text
 
 
 class SettingsInput(Contract):

@@ -1,6 +1,6 @@
-# Pure Trajectory — Adaptive Execution architecture
+# Pure Trajectory — Research & Evidence architecture
 
-**Implemented version 0.2.0** · [Operating guide](README.md) · [Development plan](ROADMAP.md) · [Validation record](VALIDATION.md)
+**Implemented version 0.3.0** · [Operating guide](README.md) · [Development plan](ROADMAP.md) · [Validation record](VALIDATION.md)
 
 ## How the engine runs today
 
@@ -29,7 +29,14 @@ flowchart TD
     O -->|Yes| Q[Run one scoped tool]
     F -->|Program action| Q
     F -->|Human step| R[User records the result]
-    Q --> S[Save output, measurements and receipt]
+    Q -->|Local or AI| S[Save output, measurements and receipt]
+    Q -->|Web| Y{Approved exact query?}
+    Y -->|No| P
+    Y -->|Yes| Z[Reserve search and request temporary links]
+    Z --> Z1[Save query, count and receipt]
+    Z1 --> T
+    Z1 --> Z2[User checks original page and records a finding]
+    Z2 --> R
     S --> T{Check missed or limit reached?}
     T -->|No and more eligible steps| O
     T -->|Yes or no steps left| U[Review new measurements if enabled]
@@ -44,7 +51,7 @@ flowchart TD
     X --> A
 ```
 
-Pause keeps the commitment. It increments the generation, invalidates running workers and returns interrupted program actions to the queue. A worker checks the run, lease, generation and definition before it stores a result. A cancelled request may still incur provider charges. Closure clears tool permissions and the schedule. A new goal starts with its own records.
+Pause keeps the commitment. It increments the generation, invalidates running workers and returns interrupted local work to the queue. A reserved search can only be retried manually. A worker checks the run, lease, generation and definition before it stores a result. A cancelled request may still incur provider charges. Closure clears tool permissions and the schedule. A new goal starts with its own records.
 
 ### Execution contracts
 
@@ -55,11 +62,20 @@ Pause keeps the commitment. It increments the generation, invalidates running wo
 | Individual actions | A user click runs one selected program tool or records a human step. A single click grants no ongoing authority. |
 | Adaptive pass | `PUT /api/trajectories/{tid}/execution` saves a trajectory policy. `POST /api/trajectories/{tid}/adaptive` starts one pass. Select one to five actions per pass. The default allowance is two, with no automatic tools selected. |
 | Timing | Scheduled review is off by default. The AI review switch applies to both scheduled and on-demand passes. Existing 0.1 schedules retain their AI review setting. A separate switch permits scheduled execution. Turning the cadence off clears that switch. |
-| Review | With AI review enabled, new general observations, action feedback and measurements enter evaluation. Only unresolved action predictions with human observations are eligible for model verdicts. Review records retain the IDs seen. Pending lessons hold the next automatic dispatch for a decision. |
+| Review | With AI review enabled, new general observations, action feedback and measurements enter evaluation. Only unresolved action predictions with human observations are eligible for model verdicts. When no actions qualify, the model receives a review schema without verdicts. Review records retain the IDs seen. Pending lessons hold the next automatic dispatch for a decision. |
 | Planning | If no work is open, AI can propose actions, critique them and revise once. Plans keep the previous strategy and linked action IDs. The next plan receives accepted lessons. A cited change is visible alongside the evidence. |
 | Dispatch | The worker checks policy, remaining action allowance, dependencies and input ownership. Only queued program actions can run automatically. A failed action requires an explicit retry or skip. A missed check stops additional dispatch in this pass. |
-| Results | Each execution commits its artifact, observation and unique action receipt together. A text check evaluates its own exact predicate. CSV summaries and searches report measurements. Drafts, searches, summaries and analyses await outcome review. |
+| Chained outputs | Check text and Find passages accept a source or artifact ID, or an earlier output. A plan's one-based `input_step` is resolved to `output_of` when stored. Forward references, unsupported producers and inputs from other trajectories fail validation. An available artifact permits reading, while a separate `depends_on` still requires a resolved action. |
+| Results | Each successful execution commits its observation and unique receipt together with any generated artifact. A text check evaluates its own exact predicate. CSV summaries and searches report measurements. Drafts, searches, summaries and analyses await outcome review. |
 | Completion | Current assessments must cite observations from this trajectory. Numeric checks require the latest matching measurement. New evidence invalidates older assessments. A person verifies and releases the goal. |
+
+### What crosses the research boundary
+
+A manual search shows the exact query before the user sends it. Automatic execution requires the web tool and an exact match in the trajectory's approved query list. The runtime checks both at selection and again when it reserves a request. A separate database-wide UTC allowance defaults to 20 requests per day. The adapter sends only the query, search options and authentication to a fixed Brave endpoint. It follows no redirects and never retrieves the linked pages.
+
+The API returns up to five previews. The server holds at most 32 result sets in memory keyed by trajectory and action for up to 15 minutes. Completion, cancellation and restart clear previews. Only the request metadata, query, count and receipt are durable. A user can open a source and save a finding with its URL. This becomes a human observation for later reasoning. A search receipt alone is an execution record. A missing preview can be replaced by a new action or the user can record a finding from a page already reviewed.
+
+PDF files pass through a local extraction worker with a 20-second timeout. The endpoint checks the file type and size and returns page-labelled text. The UI saves this through the ordinary text-source path. The database retains extracted content and its digest. Image-only pages are marked and a document with no selectable text is rejected.
 
 ### Why these changes matter
 
@@ -69,11 +85,11 @@ The first live writing exercise showed how an apparently helpful explanation can
 
 ### Storage and limits
 
-The version 2 SQLite schema adds `execution_policies`, `plan_history`, `tool_receipts` and `evidence_reviews`. It preserves version 1 data. The last three tables are append-only. Existing goals have no automatic tool grants. The JSON record includes definition revisions, lesson decisions, the execution history and current policy. Permission changes appear in timeline events. Use a stopped database copy for restoration.
+SQLite schema version 3 adds the append-only `search_calls` ledger and time index. It preserves version 1 and 2 records, including version 2 execution policies, strategy history, receipts and evidence reviews. Older policies default to an empty list of approved queries. The JSON record includes definition revisions, lesson decisions, the execution history and current policy. Permission changes appear in timeline events. Use a stopped database copy for restoration.
 
-The worker allows one running job per trajectory with a 15-minute lease. The Anthropic adapter limits each run to eight requests and uses the configured daily limit. Each draft retry consumes another call. No application-controlled program tool can browse the web, execute arbitrary code, read unselected filesystem paths or send an external message. AI features send the selected trajectory context to Anthropic.
+The worker allows one running job per trajectory with a 15-minute lease. The Anthropic adapter limits each run to eight requests and uses the configured daily limit. Each draft retry consumes another call. Structured validation can request one corrected response using field diagnostics. Every attempt checks the original run and budget. Timestamp ties use SQLite row order so steps stay in plan order. The research adapter is limited to search. No tool executes arbitrary code, reads unselected filesystem paths or sends messages. AI features send the selected trajectory context to Anthropic.
 
-The model receives up to 16,000 characters per source, 80,000 source characters in total, 6,000 characters per recent artifact, 40 actions, 60 observations, 30 verdicts and 30 accepted lessons. The request limit is 180,000 context characters. Older unreviewed evidence can fall outside this window. Supporting longer histories is a [planned improvement](ROADMAP.md).
+The model receives up to 16,000 characters per source, 65,000 source characters in total, 6,000 characters per recent artifact, 40 actions, 60 observations, 30 verdicts and 30 accepted lessons. The request limit is 180,000 context characters. When evidence exceeds 60 rows or 45,000 characters, selection prioritizes the newest 12 observations, up to 24 oldest pending observations, evidence behind accepted lessons, then keyword overlap with the outcome and strategy. Individual excerpts are marked and limited to 1,200 characters in this mode. Review records track which IDs were supplied. A review can cover an excerpt. New planning waits for the remaining human observations and measurements to enter review when AI review is enabled.
 
 ## Original design and future direction
 

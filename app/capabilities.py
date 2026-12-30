@@ -14,6 +14,7 @@ class Tool(str, Enum):
     CHECK = "check_text"
     TABLE = "summarize_csv"
     SEARCH = "find_passages"
+    WEB = "brave_search"
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ def find_passages(spec, item):
 
 REGISTRY = {
     Tool.HUMAN: Capability("Human action", "You perform the action and record what happened.", "human"),
+    Tool.WEB: Capability("Search the web", "Send one public query to Brave and preview up to five results for 15 minutes.", "web", ("query",)),
     Tool.DRAFT: Capability("Draft or revise", "Generate a Markdown draft from this trajectory and recent artifacts.", "model"),
     Tool.ANALYZE: Capability("Analyze sources", "Compare the supplied material and produce a Markdown analysis.", "model"),
     Tool.CHECK: Capability("Check text", "Check one source or artifact against a word limit or required phrases. Predict that all specified checks pass.", "local",

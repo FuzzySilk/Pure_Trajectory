@@ -1,6 +1,31 @@
-# Verification record — Pure Trajectory 0.2.0
+# Verification record — Pure Trajectory 0.3.0
 
-## Live adaptation exercise
+## Research and evidence
+
+All 62 offline tests passed on the installed Windows development build with Python 3.10. All three browser scripts passed syntax checks. Starlette emitted a pending deprecation warning for the multipart import. The local schema 2 database was backed up and checked before startup. The migrated schema 3 database passed the SQLite integrity check.
+
+The Brave integration returned five links for a public Python documentation query using the configured key. The browser check used a separate temporary database and a simulated search result. It exercised the exact-query confirmation, preview, linked finding and pending review count, and verified that enabling automatic search exposed the query approval list. No browser errors appeared.
+
+The offline tests use isolated stores and simulated provider responses. They cover search permissions, request limits, expired previews, secret handling, source notes, exports, PDF parsing, chained actions, tied timestamps and evidence selection. A 122-observation history required multiple reviews. Every pending ID entered review, with older relevant and lesson-linked material still available. The tests check inclusion in the model context, which may be excerpted.
+
+The scheduling tests advance review times in a test database. They restart a runtime, exhaust a search allowance, restore a SQLite backup into a new directory and resume without repeating completed work. A separate interrupted search retains its reservation and waits for manual retry after restart. A multi-day run with real billing, a clean-machine restore and a UTC rollover remain open.
+
+### Sensor coverage trial
+
+A synthetic CSV contained readings 2, 4 and one blank. The prediction was that all three sensors would report. The local summary found two numeric values, one missing value and a mean of 3. A reviewer marked the prediction missed and supplied a lesson about coverage. The exercise asks for a short analysis followed by a mechanical check on the same plan's new output. The reviewer lesson and wording requirements are supplied by the fixture.
+
+| Live attempt | Model requests | Observed result |
+| --- | ---: | --- |
+| 1 | 4 | A structured response failed validation with too little information to isolate the field. |
+| 2 | 5 | A revised plan's first action failed contract validation twice. Field diagnostics localized the problem. |
+| 3 | 5 | The critic misread a per-pass allowance as a lifetime limit and questioned a valid output link. |
+| 4 | 5 | The planner and critic accepted the plan. Analysis and the local check ran. The subsequent evaluator attempted an ineligible verdict, so the engine rejected the review. |
+
+These four isolated attempts used 19 Anthropic calls. The live exercise remains incomplete. The planner now receives explicit tool requirements and per-pass capacity. The provider schema now omits verdicts when there are no eligible actions. A simulated provider test sends an invalid verdict anyway, then corrects the response within the existing budget. The measurement stays intact. A separate offline scenario verifies that the revised analysis cites the accepted lesson, the check reads its actual output, and final acceptance stays with the user.
+
+To repeat the live exercise, use `python validate_research.py --live`. It uses up to seven billable model requests in a separate temporary database with search disabled. Each invocation has its own usage counter.
+
+## 0.2.0 · Live adaptation exercise
 
 An isolated exercise used the configured Anthropic account and a fictional seed swap notice. Each invocation used a fresh temporary database. No trial goal was created in the installed workspace.
 

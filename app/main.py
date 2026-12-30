@@ -12,9 +12,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .config import Settings
 from .engine import CAPABILITIES, Engine, EngineError
 from .models import (CreateTrajectory, DefinitionEdit, SourceInput, ActionSpec, ObservationInput,
-                     AssessmentInput, ReasonInput, ScheduleInput, SettingsInput, ExecutionPolicy)
+                     AssessmentInput, ReasonInput, ScheduleInput, SettingsInput, ExecutionPolicy, PDFInput, ResearchNote)
 from .reasoning import Reasoner
 from .runtime import Runtime
+from .pdf_text import convert
 from .storage import Store, encode
 
 
@@ -22,7 +23,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
     settings = settings or Settings()
     store = Store(settings.data_dir)
     engine = Engine(store)
-    runtime = Runtime(engine, reasoner or Reasoner(settings, store))
+    runtime = Runtime(engine, reasoner or Reasoner(settings, store), settings)
     csrf = secrets.token_urlsafe(32)
 
     @asynccontextmanager
@@ -32,7 +33,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
         yield
         runtime.shutdown()
 
-    app = FastAPI(title="Pure Trajectory", version="0.2.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Pure Trajectory", version="0.3.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.engine, app.state.runtime, app.state.settings = engine, runtime, settings
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -67,7 +68,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "application": "pure-trajectory", "version": "0.2.0"}
+        return {"status": "ok", "application": "pure-trajectory", "version": app.version}
 
     @app.post("/api/shutdown")
     def shutdown():
@@ -87,6 +88,13 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
         except ValueError as exc:
             raise EngineError(str(exc), 422)
         return settings.public()
+
+    @app.post("/api/pdf-text")
+    def pdf_text(body: PDFInput):
+        try:
+            return convert(body)
+        except ValueError as exc:
+            raise EngineError(str(exc), 422) from None
 
     @app.post("/api/trajectories", status_code=201)
     def create(body: CreateTrajectory):
@@ -123,11 +131,13 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
     @app.post("/api/trajectories/{tid}/cancel")
     def cancel(tid: str, body: ReasonInput):
         engine.cancel(tid, body.reason)
+        runtime.research.prune(tid)
         return engine.snapshot(tid)
 
     @app.post("/api/trajectories/{tid}/complete")
     def complete(tid: str):
         engine.complete(tid)
+        runtime.research.prune(tid)
         return engine.snapshot(tid)
 
     @app.post("/api/trajectories/{tid}/sources", status_code=201)
@@ -149,6 +159,18 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
             engine.start_human_action(tid, aid)
             return engine.snapshot(tid)
         return runtime.submit(tid, "execute", aid)
+
+    @app.get("/api/trajectories/{tid}/actions/{aid}/results")
+    def search_results(tid: str, aid: str):
+        with store.connection() as conn:
+            engine.require(conn, tid, ("COMMITTED",))
+            engine.action(conn, tid, aid)
+        return {"results": runtime.research.get(tid, aid)}
+
+    @app.post("/api/trajectories/{tid}/actions/{aid}/notes", status_code=201)
+    def research_note(tid: str, aid: str, body: ResearchNote):
+        engine.research_note(tid, aid, body)
+        return engine.snapshot(tid)
 
     @app.post("/api/trajectories/{tid}/actions/{aid}/skip")
     def skip(tid: str, aid: str, body: ReasonInput):

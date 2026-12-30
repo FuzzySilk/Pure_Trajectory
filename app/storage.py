@@ -117,7 +117,13 @@ CREATE TABLE IF NOT EXISTS tool_receipts (
  body TEXT NOT NULL, created_at TEXT NOT NULL,
  FOREIGN KEY(trajectory_id,action_id) REFERENCES actions(trajectory_id,id)
 );
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS search_calls (
+ id TEXT PRIMARY KEY, trajectory_id TEXT NOT NULL REFERENCES trajectories(id),
+ run_id TEXT NOT NULL REFERENCES runs(id), action_id TEXT NOT NULL, created_at TEXT NOT NULL,
+ FOREIGN KEY(trajectory_id,action_id) REFERENCES actions(trajectory_id,id)
+);
+CREATE INDEX IF NOT EXISTS search_call_time ON search_calls(created_at);
+PRAGMA user_version=3;
 """
 
 
@@ -129,10 +135,10 @@ class Store:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
+            if version > 3:
                 raise RuntimeError("This database requires a newer Pure Trajectory version.")
             conn.executescript(SCHEMA)
-            for table in ("definitions", "sources", "observations", "evaluations", "lessons", "lesson_decisions", "assessments", "state_assessments", "artifacts", "events", "evidence_reviews", "tool_receipts", "plan_history"):
+            for table in ("definitions", "sources", "observations", "evaluations", "lessons", "lesson_decisions", "assessments", "state_assessments", "artifacts", "events", "evidence_reviews", "tool_receipts", "plan_history", "search_calls"):
                 for operation in ("UPDATE", "DELETE"):
                     conn.execute("CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'historical records are append-only'); END" % (table, operation.lower(), operation, table))
             conn.execute("CREATE TRIGGER IF NOT EXISTS action_spec_immutable BEFORE UPDATE OF spec,trajectory_id,version,generation ON actions BEGIN SELECT RAISE(ABORT, 'action contracts are immutable'); END")
@@ -183,10 +189,10 @@ class Store:
             policy = conn.execute("SELECT body FROM execution_policies WHERE trajectory_id=?", (trajectory_id,)).fetchone()
             # A v1 schedule explicitly enabled AI reviews. Preserve that choice until
             # its first v2 policy edit. New v2 schedules save an explicit policy.
-            result["execution_policy"] = (json.loads(policy[0]) if policy else
+            result["execution_policy"] = (ExecutionPolicy.parse_raw(policy[0]).dict() if policy else
                                           ExecutionPolicy(review_with_ai=bool(row["schedule_minutes"])).dict())
-            for table in ("definitions", "lesson_decisions", "tool_receipts", "evidence_reviews", "plan_history", "sources", "actions", "observations", "evaluations", "lessons", "assessments", "state_assessments", "artifacts", "runs", "events", "model_calls"):
-                records = conn.execute("SELECT * FROM %s WHERE trajectory_id=? ORDER BY created_at,id" % table, (trajectory_id,)).fetchall()
+            for table in ("definitions", "lesson_decisions", "tool_receipts", "evidence_reviews", "plan_history", "search_calls", "sources", "actions", "observations", "evaluations", "lessons", "assessments", "state_assessments", "artifacts", "runs", "events", "model_calls"):
+                records = conn.execute("SELECT * FROM %s WHERE trajectory_id=? ORDER BY created_at,rowid" % table, (trajectory_id,)).fetchall()
                 result[table] = [self.unpack(record) for record in records]
             decisions = {row["lesson_id"]: row["decision"] for row in conn.execute("SELECT * FROM lesson_decisions WHERE trajectory_id=?", (trajectory_id,))}
             for lesson in result["lessons"]:

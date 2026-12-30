@@ -65,7 +65,7 @@ function renderHome() {
   document.querySelector("#breadcrumb").innerHTML = "Workspace <span>/</span> Overview";
   main.innerHTML = `<section class="hero"><div><div class="eyebrow">A LITTLE INTENTION. REAL MOVEMENT.</div><h1>Make the next<br>thing <em>happen.</em></h1><p>Give your goal a direction, a working plan, and a way to learn from what actually happens.</p></div>${orbit}</section>
     ${active() ? `<div class="notice">The engine is committed to <strong>${escape(active().definition.title)}</strong>. A new goal will be saved as a draft. ${button("return-active","Return to active work →","text")}</div>` : ""}
-    <form id="goal-form" class="composer"><div class="composer-top"><h2>What do you want to accomplish?</h2><span class="pill">START WITH AN OUTCOME</span></div><label class="sr-only" for="goal-request">Desired outcome</label><textarea id="goal-request" name="request" required maxlength="12000" placeholder="Finish my research paper. Build a useful product. Write the book I've been thinking about…"></textarea><div class="composer-bottom"><div><label class="upload-label" for="goal-files">Add supporting material <small>· optional</small></label><input type="file" id="goal-files" class="file-input" multiple accept=".txt,.md,.markdown,.csv,.json"><div id="goal-file-tags" class="file-tags"></div></div><button class="btn primary" type="submit">Shape this trajectory <span class="arrow">↗</span></button></div></form>
+    <form id="goal-form" class="composer"><div class="composer-top"><h2>What do you want to accomplish?</h2><span class="pill">START WITH AN OUTCOME</span></div><label class="sr-only" for="goal-request">Desired outcome</label><textarea id="goal-request" name="request" required maxlength="12000" placeholder="Finish my research paper. Build a useful product. Write the book I've been thinking about…"></textarea><div class="composer-bottom"><div><label class="upload-label" for="goal-files">Add supporting material <small>· text, CSV, JSON or PDF</small></label><input type="file" id="goal-files" class="file-input" multiple accept=".txt,.md,.markdown,.csv,.json,.pdf"><div id="goal-file-tags" class="file-tags"></div></div><button class="btn primary" type="submit">Shape this trajectory <span class="arrow">↗</span></button></div></form>
     <div class="mini-heading">BUILT TO STAY WITH THE WORK</div><section class="principles"><article class="principle"><div class="number">01 / COMMIT</div><h3>One outcome at a time.</h3><p>A clear commitment until you achieve it or decide to cancel.</p></article><article class="principle"><div class="number">02 / ADAPT</div><h3>Let reality guide the plan.</h3><p>Predict, act, record the result, and use what you learn.</p></article><article class="principle"><div class="number">03 / BEGIN AGAIN</div><h3>A fresh start for what’s next.</h3><p>Keep the history. Give your next goal its own working space.</p></article></section><div class="home-footer">◌ Your records stay in this local workspace. AI uses the material you choose to work with.</div>`;
 }
 
@@ -130,10 +130,12 @@ function renderWork(t) {
 
 function renderAction(a,t) {
   const s = a.spec;
+  const web = s.capability === "brave_search";
+  const waiting = s.output_of && !t.artifacts.some(item => item.action_id === s.output_of);
   const editable = t.status === "COMMITTED" && t.activity !== "paused";
   const running = t.runs.some(r => r.status === "running");
   return `<article class="action-card"><div class="action-meta"><span>${escape(toolInfo(s.capability)?.name || s.capability)} · ${s.estimated_hours}h</span><span>${escape(label(a.status))}</span></div><h3>${escape(s.title)}</h3><p>${escape(s.detail)}</p><div class="prediction"><b>${s.prediction_kind === "artifact_check" ? "EXPECTED ARTIFACT" : "PREDICTION"}</b>${escape(s.prediction)}<br><small>${a.due_at ? "Observation due " + date(a.due_at) : "Observe within " + s.observation_days + (s.observation_days===1?" day":" days") + " of execution"}</small></div>${renderToolResult(t,a)}<details><summary>Acceptance check</summary><p>${escape(s.acceptance_check)}</p></details>${s.lessons_applied.map(l => `<div class="lesson-use">↻ Lesson applied: ${escape(l.changed_decision)}</div>`).join("")}
-    <div class="action-footer">${editable && ["queued","failed"].includes(a.status) ? button("execute",s.capability === "human_task" ? "I did this" : toolInfo(s.capability)?.mode==="local" ? "Run tool" : "✧ Create artifact","primary small",`data-id="${a.id}"${disabled(running || (toolInfo(s.capability)?.requires_model && !state.settings.connected))}`) : ""}${a.executed_at ? button("observe","Record result","small",`data-id="${a.id}"`) : ""}${editable && ["queued","failed","awaiting_evidence"].includes(a.status) ? button("skip","Skip","text",`data-id="${a.id}"`) : ""}</div></article>`;
+    <div class="action-footer">${editable && ["queued","failed"].includes(a.status) ? button("execute",web ? "Review search" : s.capability === "human_task" ? "I did this" : toolInfo(s.capability)?.mode==="local" ? "Run tool" : "✧ Create artifact","primary small",`data-id="${a.id}"${disabled(running || waiting || (web && !state.settings.search_connected) || (toolInfo(s.capability)?.requires_model && !state.settings.connected))}`) : ""}${a.executed_at ? button("observe","Record result","small",`data-id="${a.id}"`) : ""}${editable && ["queued","failed","awaiting_evidence"].includes(a.status) ? button("skip","Skip","text",`data-id="${a.id}"`) : ""}</div></article>`;
 }
 
 function renderDefinition(t) {
@@ -165,13 +167,13 @@ function collectDefinition() {
 }
 
 function renderEvidence(t) {
-  return `<div class="workspace-grid"><div><div class="panel"><div class="panel-title"><h2>Observed reality</h2>${button("observe","＋ Record evidence","text",disabled(t.status==="DRAFT"))}</div>${t.observations.slice().reverse().map(o=>`<div class="evidence-item"><div class="item-date">${date(o.created_at)} · ${escape(label(o.origin))}</div><p>${escape(o.detail)}</p>${o.metric ? `<span class="pill">${escape(o.metric)}: ${o.value}</span>` : ""}<small>${escape(o.id)}</small></div>`).join("") || '<div class="empty-state"><h3>Let reality speak.</h3><p>Record results, measurements, feedback, and changes as they happen.</p></div>'}</div><div class="panel"><div class="panel-title"><h2>Supporting material</h2>${["DRAFT","COMMITTED"].includes(t.status) ? button("add-source","＋ Add material","text") : ""}</div>${t.sources.map(s=>`<div class="file-row"><span class="file-name">▤ ${escape(s.name)}<br><small>${s.content.length.toLocaleString()} characters · ${date(s.created_at)}</small></span>${button("view-source","Read →","text",`data-id="${s.id}"`)}</div>`).join("") || '<p class="small-note">Add text, Markdown, CSV, or JSON files as context.</p>'}<p class="small-note">Original text is preserved. AI uses bounded, explicitly marked excerpts when material is large.</p></div></div>
+  return `<div class="workspace-grid"><div><div class="panel"><div class="panel-title"><h2>Observed reality</h2>${button("observe","＋ Record evidence","text",disabled(t.status==="DRAFT"))}</div>${reviewCoverage(t)}${t.observations.slice().reverse().map(o=>`<div class="evidence-item"><div class="item-date">${date(o.created_at)} · ${escape(label(o.origin))}</div><p>${escape(o.detail)}</p>${o.metric ? `<span class="pill">${escape(o.metric)}: ${o.value}</span>` : ""}<small>${escape(o.id)}</small></div>`).join("") || '<div class="empty-state"><h3>Let reality speak.</h3><p>Record results, measurements, feedback, and changes as they happen.</p></div>'}</div><div class="panel"><div class="panel-title"><h2>Supporting material</h2>${["DRAFT","COMMITTED"].includes(t.status) ? button("add-source","＋ Add material","text") : ""}</div>${t.sources.map(s=>`<div class="file-row"><span class="file-name">▤ ${escape(s.name)}<br><small>${s.content.length.toLocaleString()} characters · ${date(s.created_at)}</small></span>${button("view-source","Read →","text",`data-id="${s.id}"`)}</div>`).join("") || '<p class="small-note">Add text, Markdown, CSV, JSON, or PDF files as context.</p>'}<p class="small-note">Only extracted page text is saved for PDFs. AI uses bounded, explicitly marked excerpts when material is large.</p></div></div>
     <aside><div class="panel"><div class="panel-title"><h2>Lessons</h2>${button("evaluate","✧ Evaluate","text",disabled(!state.settings.connected || t.status!=="COMMITTED" || t.activity==="paused" || t.runs.some(r=>r.status==="running")))}</div>${t.lessons.slice().reverse().map(l=>`<div class="lesson-card"><div class="action-meta"><span>${escape(l.status)}</span><span>${escape(l.body.confidence)} confidence</span></div><p>${escape(l.body.text)}</p><small>${escape(l.body.applicability)}</small><details><summary>Supporting evidence</summary>${l.body.evidence_ids.map(id=>`<p>${escape(t.observations.find(o=>o.id===id)?.detail || id)}</p>`).join("")}</details>${l.status==="proposed" && t.status==="COMMITTED" ? `<div class="action-footer">${button("accept-lesson","Accept","small",`data-id="${l.id}"`)}${button("reject-lesson","Reject","text",`data-id="${l.id}"`)}</div>` : ""}</div>`).join("") || '<div class="empty-state"><div class="empty-symbol">↻</div><h3>Learn from the result.</h3><p>Evidence-backed lessons appear here for review. Accepted lessons inform the next plan.</p></div>'}</div><div class="panel"><h2>Prediction evaluations</h2>${t.evaluations.slice(-12).reverse().map(e=>`<div class="evidence-item"><span class="badge">${escape(e.verdict)}</span><p>${escape(e.body.explanation)}</p><small>${escape(e.origin)} · ${date(e.created_at)}</small></div>`).join("") || '<p class="small-note">An unobserved outcome stays unknown.</p>'}</div></aside></div>`;
 }
 
 function renderHistory(t) {
   const tokens = t.model_calls.reduce((sum,c)=>sum+c.input_tokens+c.output_tokens,0);
-  return `<div class="workspace-grid"><div class="panel"><div class="panel-title"><h2>The trajectory so far</h2><a class="btn text" href="/api/trajectories/${t.id}/export">Export full record ↓</a></div>${t.events.slice().reverse().map(e=>`<article class="timeline-item"><h3>${escape(label(e.kind))}</h3><p>${escape(e.detail)}</p><div class="item-date">${date(e.created_at)}</div></article>`).join("")}</div><aside><div class="panel"><h2>Work preserved</h2><ul class="simple-list"><li>${t.sources.length} sources</li><li>${t.actions.length} actions with predictions</li><li>${t.observations.length} observations</li><li>${t.lessons.filter(l=>l.status==="accepted").length} accepted lessons</li><li>${t.model_calls.length} model calls · ${tokens.toLocaleString()} tokens</li></ul><p class="small-note">Created ${date(t.created_at)}. Each source, result, and lesson belongs to this trajectory.</p></div><div class="panel"><h2>Recent runs</h2>${t.runs.slice(-8).reverse().map(r=>`<div class="evidence-item"><span class="badge">${escape(r.kind)} · ${escape(r.status)}</span><p>${escape(r.detail)}</p><div class="item-date">${date(r.created_at)}</div></div>`).join("") || '<p class="small-note">No runs yet.</p>'}</div></aside></div>`;
+  return `<div class="workspace-grid"><div class="panel"><div class="panel-title"><h2>The trajectory so far</h2><a class="btn text" href="/api/trajectories/${t.id}/export">Export full record ↓</a></div>${t.events.slice().reverse().map(e=>`<article class="timeline-item"><h3>${escape(label(e.kind))}</h3><p>${escape(e.detail)}</p><div class="item-date">${date(e.created_at)}</div></article>`).join("")}</div><aside><div class="panel"><h2>Work preserved</h2><ul class="simple-list"><li>${t.sources.length} sources</li><li>${t.actions.length} actions with predictions</li><li>${t.observations.length} observations</li><li>${t.lessons.filter(l=>l.status==="accepted").length} accepted lessons</li><li>${t.search_calls.length} Brave search requests</li><li>${t.model_calls.length} model calls · ${tokens.toLocaleString()} tokens</li></ul><p class="small-note">Created ${date(t.created_at)}. Each source, result, and lesson belongs to this trajectory.</p></div><div class="panel"><h2>Recent runs</h2>${t.runs.slice(-8).reverse().map(r=>`<div class="evidence-item"><span class="badge">${escape(r.kind)} · ${escape(r.status)}</span><p>${escape(r.detail)}</p><div class="item-date">${date(r.created_at)}</div></div>`).join("") || '<p class="small-note">No runs yet.</p>'}</div></aside></div>`;
 }
 
 function modal(title, description, content) {
@@ -202,7 +204,7 @@ function showAction() {
 
 function showSettings() {
   const s = state.settings;
-  modal("Settings & connection", "AI helps prepare, plan, critique, evaluate, and draft. Your application owns the records.", `<form id="settings-form"><div class="notice">${s.connected ? "An Anthropic key is configured. Leave the key field empty to keep it." : "Connect your Anthropic API key to enable AI work. Manual work is available now."}</div>${field("settings-key","Anthropic API key","","password",false)}${field("settings-model","Model",s.model)}${field("settings-limit","Maximum model calls per UTC day",s.daily_call_limit,"number")}<p class="small-note">When you run AI work, the selected trajectory's context is sent to Anthropic. The key is saved in this project's local .env file and is never returned to the browser. Your account's API charges apply.</p><p class="small-note">Data directory: ${escape(s.data_directory)}</p>${modalActions("Save connection")}</form>`);
+  modal("Settings & connection", "AI helps prepare, plan, critique, evaluate, and draft. Your application owns the records.", `<form id="settings-form"><div class="notice">${s.connected ? "An Anthropic key is configured. Leave the key field empty to keep it." : "Connect your Anthropic API key to enable AI work. Manual work is available now."}</div>${field("settings-key","Anthropic API key","","password",false)}${field("settings-model","Model",s.model)}${field("settings-limit","Maximum model calls per UTC day",s.daily_call_limit,"number")}<p class="small-note">When you run AI work, the selected trajectory's context is sent to Anthropic. The key is saved in this project's local .env file and is never returned to the browser. Your account's API charges apply.</p><div class="notice"><strong>Brave Search</strong> · ${s.search_connected ? "Key configured" : "No key configured"}<br>Up to ${s.search_limit} searches per UTC day. Set BRAVE_SEARCH_API_KEY in .env and restart to change the connection.</div><p class="small-note">Data directory: ${escape(s.data_directory)}</p>${modalActions("Save connection")}</form>`);
 }
 
 async function refresh() {
@@ -221,13 +223,14 @@ async function readFiles(files) {
   const sources = [];
   let total = 0;
   for (const file of files) {
-    if (!/\.(txt|md|markdown|csv|json)$/i.test(file.name)) throw new Error("Please add text, Markdown, CSV, or JSON. PDF and image reading are not available in this version.");
-    if (file.size > 1000000) throw new Error(file.name + " is too large. Add a smaller text source.");
-    const content = await file.text();
+    if (!/\.(txt|md|markdown|csv|json|pdf)$/i.test(file.name)) throw new Error("Please add text, Markdown, CSV, JSON or a PDF with selectable text.");
+    const pdf = /\.pdf$/i.test(file.name);
+    if (!pdf && file.size > 1000000) throw new Error(file.name + " is too large. Add a smaller text source.");
+    const {name,content} = pdf ? await pdfSource(file) : {name:file.name,content:await file.text()};
     if (!content.trim() || content.length > 250000 || content.includes("\0")) throw new Error(file.name + " must contain between 1 and 250,000 text characters.");
     total += content.length;
     if (total > 2000000 || sources.length >= 20) throw new Error("Add at most 20 files and 2 million characters at a time.");
-    sources.push({name:file.name,content});
+    sources.push({name,content});
   }
   return sources;
 }
@@ -277,7 +280,12 @@ async function handleAction(target) {
   if (action === "add-action") {showAction();return;}
   if (action === "observe") {showObservation(id);return;}
   if (action === "assess") {showAssessment(id);return;}
-  if (action === "execute") {await change(`actions/${id}/execute`);toast("Execution recorded or started. Record the outcome when evidence is available.");return;}
+  if (action === "view-results") {await showSearchResults(id);return;}
+  if (action === "source-note") {showSourceNote(id,target.dataset.url || "");return;}
+  if (action === "execute") {
+    const item = state.current.actions.find(a=>a.id===id);
+    if (item.spec.capability === "brave_search") {showSearchReview(item);return;}
+    await change(`actions/${id}/execute`);toast("Execution recorded or started. Record the outcome when evidence is available.");return;}
   if (action === "skip") {modal("Skip this action", "Skipping preserves the prediction and does not invent an outcome.",`<form id="skip-form" data-id="${id}">${area("skip-reason","Why skip it?","",3)}${modalActions("Skip action")}</form>`);return;}
   if (["accept-lesson","reject-lesson"].includes(action)) {await change(`lessons/${id}/${action==="accept-lesson"?"accepted":"rejected"}`);toast("Lesson review recorded.");return;}
   if (action === "view-artifact") {
@@ -289,7 +297,7 @@ async function handleAction(target) {
     modal(s.name,"Original supplied text. Source content does not change the trajectory's instructions.",`<div class="artifact-preview"><pre>${escape(s.content)}</pre></div>`);return;
   }
   if (action === "add-source") {
-    modal("Add supporting material", "This material will belong to the selected trajectory.",`<form id="source-form"><div class="field"><label for="source-files">Text, Markdown, CSV, or JSON files</label><input type="file" name="files" id="source-files" multiple accept=".txt,.md,.markdown,.csv,.json"></div>${area("source-note","Or paste a note","",5,false)}${modalActions("Add material")}</form>`);return;
+    modal("Add supporting material", "This material will belong to the selected trajectory.",`<form id="source-form"><div class="field"><label for="source-files">Text, Markdown, CSV, JSON or text-based PDF (4 MB, 100 pages)</label><input type="file" name="files" id="source-files" multiple accept=".txt,.md,.markdown,.csv,.json,.pdf"></div>${area("source-note","Or paste a note","",5,false)}${modalActions("Add material")}</form>`);return;
   }
 }
 
@@ -315,6 +323,7 @@ async function handleSubmit(form) {
   if (form.id==="execution-form") {
     await api(`/trajectories/${state.current.id}/execution`,{
       tools:data.getAll("tools"),max_actions:Number(get("limit")),review_with_ai:data.has("review"),scheduled:data.has("scheduled"),
+      search_queries:data.getAll("tools").includes("brave_search") ? get("search-queries").split("\n").map(s=>s.trim()).filter(Boolean) : [],
       max_words:get("draft-limit")?Number(get("draft-limit")):null,
       required_phrases:get("draft-phrases").split("\n").map(s=>s.trim()).filter(Boolean)
     },"PUT");
@@ -322,6 +331,8 @@ async function handleSubmit(form) {
   }
   if (form.id==="schedule-form") {await change("schedule",{minutes:Number(get("minutes")),review_with_ai:data.has("review_with_ai")});toast("Review cadence saved.");return;}
   let path, body;
+  if (form.id==="search-form") {path=`actions/${form.dataset.id}/execute`;body={};}
+  if (form.id==="note-form") {path=`actions/${form.dataset.id}/notes`;body={url:get("source-url"),note:get("source-finding")};}
   if (form.id==="cancel-form") {path="cancel";body={reason:get("cancel-reason")};}
   if (form.id==="skip-form") {path=`actions/${form.dataset.id}/skip`;body={reason:get("skip-reason")};}
   if (form.id==="observation-form") {
@@ -330,7 +341,8 @@ async function handleSubmit(form) {
   }
   if (form.id==="action-form") {
     path="actions";body={title:get("action-title"),detail:get("action-detail"),capability:get("capability"),acceptance_check:get("action-acceptance"),prediction:get("capability")==="check_text"?"All specified checks will pass.":get("action-prediction"),
-      input_id:get("input_id")||null,query:get("query")||null,max_words:get("max_words")?Number(get("max_words")):null,
+      input_id:get("input_id").startsWith("step:")?null:get("input_id")||null,
+      output_of:get("input_id").startsWith("step:")?get("input_id").slice(5):null,query:get("query")||null,max_words:get("max_words")?Number(get("max_words")):null,
       required_phrases:get("required_phrases").split("\n").map(s=>s.trim()).filter(Boolean),prediction_kind:get("prediction_kind"),observation_days:Number(get("action-days")),estimated_hours:Number(get("action-hours")),criterion_ids:[get("criterion_id")],depends_on:[],lessons_applied:[]};
   }
   if (form.id==="assessment-form") {
@@ -374,6 +386,7 @@ document.querySelector("#trajectory-list").addEventListener("click",event=>{
   if(id)loadTrajectory(id,"work").catch(error=>toast(error.message,true));
 });
 document.addEventListener("change",event=>{
+  if(event.target.name==="tools" && event.target.value==="brave_search") document.querySelector("#web-permissions").open=event.target.checked;
   if(event.target.id==="action-capability") toolFields();
   if(event.target.id==="goal-files") document.querySelector("#goal-file-tags").textContent=Array.from(event.target.files).map(f=>f.name).join(" · ");
 });
