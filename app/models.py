@@ -1,7 +1,9 @@
 """Validated contracts shared by the UI, reasoning layer, and engine."""
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, constr, root_validator
+from pydantic import BaseModel, Field, StrictBool, conint, constr, root_validator
+
+from .capabilities import REGISTRY, Tool
 
 Text = constr(strip_whitespace=True, min_length=1, max_length=12000)
 Short = constr(strip_whitespace=True, min_length=1, max_length=240)
@@ -90,7 +92,7 @@ class LessonUse(Contract):
 class ActionSpec(Contract):
     title: Short
     detail: Text
-    capability: Literal["human_task", "draft_document", "analyze_sources"]
+    capability: Tool
     acceptance_check: Text
     prediction: Text
     prediction_kind: Literal["effect", "artifact_check"] = "effect"
@@ -99,6 +101,51 @@ class ActionSpec(Contract):
     criterion_ids: List[Key] = Field(..., min_items=1, max_items=12)
     depends_on: List[Key] = Field(default_factory=list, max_items=20)
     lessons_applied: List[LessonUse] = Field(default_factory=list, max_items=10)
+
+    input_id: Optional[Key] = None
+    query: Optional[Short] = None
+    max_words: Optional[conint(strict=True, gt=0, le=250000)] = None
+    required_phrases: List[Short] = Field(default_factory=list, max_items=20)
+
+    @root_validator(skip_on_failure=True)
+    def tool_arguments(cls, values):
+        tool = REGISTRY[values["capability"]]
+        for arg in ("input_id", "query", "max_words", "required_phrases"):
+            if values.get(arg) and arg not in tool.fields:
+                raise ValueError(f"{arg} is not supported by {tool.name}.")
+        for arg in ("input_id", "query"):
+            if arg in tool.fields and not values.get(arg):
+                raise ValueError(f"{tool.name} requires {arg}.")
+        if values["capability"] == Tool.CHECK:
+            if not (values["max_words"] or values["required_phrases"]):
+                raise ValueError("Specify a word limit or at least one required phrase.")
+            # A reproducible check can evaluate only its exact predicate.
+            rules = []
+            if values["max_words"]:
+                rules.append(f"at most {values['max_words']} whitespace-separated words")
+            if values["required_phrases"]:
+                rules.append("all of these phrases occur (case insensitive): " + ", ".join(values["required_phrases"]))
+            values["prediction"] = "The selected text will pass: " + " and ".join(rules) + "."
+            values["prediction_kind"] = "artifact_check"
+        return values
+
+
+class ExecutionPolicy(Contract):
+    tools: List[Tool] = Field(default_factory=list, max_items=10)
+    max_actions: conint(strict=True, ge=1, le=5) = 2
+    scheduled: StrictBool = False
+    review_with_ai: StrictBool = False
+    max_words: Optional[conint(strict=True, gt=0, le=250000)] = None
+    required_phrases: List[Short] = Field(default_factory=list, max_items=20)
+
+    @root_validator(skip_on_failure=True)
+    def program_tools_only(cls, values):
+        tools = values["tools"]
+        if Tool.HUMAN in tools or len(tools) != len(set(tools)):
+            raise ValueError("Choose distinct program tools only.")
+        if values["scheduled"] and not tools:
+            raise ValueError("Choose at least one tool for scheduled execution.")
+        return values
 
 
 class Plan(Contract):
@@ -160,6 +207,7 @@ class Evaluation(Contract):
 class ArtifactOutput(Contract):
     title: Short
     markdown: Text
+    review_notes: Optional[Text] = None
     source_ids: List[Key] = Field(default_factory=list, max_items=30)
 
 
@@ -175,6 +223,7 @@ class ReasonInput(Contract):
 
 
 class ScheduleInput(Contract):
+    review_with_ai: Optional[StrictBool] = None
     minutes: int = Field(..., ge=0, le=10080)
 
 

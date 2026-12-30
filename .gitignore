@@ -12,6 +12,10 @@ test-results/
 exports/
 artifacts/
 backups/
+# Standalone downloads and local inventory reports in this project.
+tr_*.json
+artifact_*.md
+*_PROJECT_STATUS_SNAPSHOT.md
 *.db
 *.db-*
 *.sqlite

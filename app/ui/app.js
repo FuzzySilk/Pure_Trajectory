@@ -1,6 +1,6 @@
 "use strict";
 
-const state = {token: "", trajectories: [], settings: {}, current: null, tab: "work", draft: null, busy: false};
+const state = {capabilities: [], token: "", trajectories: [], settings: {}, current: null, tab: "work", draft: null, busy: false};
 const main = document.querySelector("#main");
 const dialog = document.querySelector("#dialog");
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -40,6 +40,7 @@ async function bootstrap() {
   state.token = data.token;
   state.trajectories = data.trajectories;
   state.settings = data.settings;
+  state.capabilities = data.capabilities;
   renderSidebar();
 }
 
@@ -95,7 +96,8 @@ function renderWorkspace() {
   document.querySelector("#breadcrumb").innerHTML = `Workspace <span>/</span> ${escape(draft ? "Define your trajectory" : archived ? "Archive" : "Active trajectory")}`;
   const controls = draft ? `${button("prepare","✧ Prepare with AI","subtle",disabled(running || !state.settings.connected))}${button("activate","Start trajectory ↗","primary",disabled(running || Boolean(active())))}${button("cancel","Discard","text")}` : committed ? `${button(paused || t.activity === "blocked" ? "resume" : "pause", paused || t.activity === "blocked" ? "Resume work" : "Pause","",disabled(running && paused))}${button("cancel","Cancel trajectory","text")}` : `<a class="btn" href="/api/trajectories/${t.id}/export">Export record ↓</a>`;
   const phases = ["Define","Observe","Plan","Predict","Act","Evaluate","Learn"];
-  const phase = draft ? 0 : running ? 2 : t.lessons.length ? 6 : t.observations.length ? 5 : t.actions.length ? 4 : 1;
+  const runKind = t.runs.find(r=>r.status==="running")?.kind;
+  const phase = draft ? 0 : running ? (runKind==="evaluate"?5:runKind==="execute" || t.actions.some(a=>a.status==="running") ? 4:2) : t.lessons.length ? 6 : t.observations.length ? 5 : t.actions.length ? 4 : 1;
   main.innerHTML = `<div class="workspace-head"><div><div class="badge ${t.status.toLowerCase()}">${escape(t.status === "COMMITTED" ? label(t.activity) : t.status)}</div><h1>${escape(t.definition.title)}</h1><p>${escape(t.definition.outcome)}</p></div><div class="head-buttons">${controls}</div></div>
     ${running ? `<div class="notice running-banner"><span class="spinner"></span>Working on this trajectory. Results will appear here when the run finishes.</div>` : ""}
     ${t.activity === "blocked" ? `<div class="notice warning">${escape(t.runs.filter(r => ["failed","interrupted"].includes(r.status)).at(-1)?.detail || "Work needs attention.")} Your commitment is preserved.</div>` : ""}
@@ -116,26 +118,27 @@ function renderWork(t) {
   const workingState = t.state_assessments.at(-1)?.body;
   const gaps = workingState?.gaps || t.definition.gaps;
   return `<div class="workspace-grid"><div><div class="panel"><div class="panel-title"><h2>Next actions</h2>${button("add-action","＋ Add action","text",disabled(unavailable))}</div>${open.length ? open.map(a => renderAction(a,t)).join("") : `<div class="empty-state"><div class="empty-symbol">↗</div><h3>${committed ? "Choose the next useful step." : "No open actions."}</h3><p>${committed ? "Build a plan around your outcome, or add a step you already know you need to take." : "Actions and their predictions are preserved with this trajectory."}</p>${committed ? button("cycle","✧ Plan next cycle","primary",disabled(unavailable || !state.settings.connected)) : ""}</div>`}${open.length && committed ? `<div class="small-note">Finish or skip open work before planning the next cycle. Record outcomes when evidence arrives.</div>` : ""}</div>
-    ${t.strategy ? `<div class="panel"><div class="panel-title"><h2>Current approach</h2></div><p class="strategy">${escape(t.strategy)}</p></div>` : ""}
+    ${strategyPanel(t)}
     ${workingState ? `<div class="panel"><div class="panel-title"><h2>What the evidence says now</h2></div><p class="strategy">${escape(workingState.current_state)}</p><small>AI assessment based on ${workingState.evidence_ids.length} recorded observations. The original definition is preserved.</small></div>` : ""}
     ${t.artifacts.length ? `<div class="panel"><div class="panel-title"><h2>Working artifacts</h2><small>${t.artifacts.length} created</small></div>${t.artifacts.map(a => `<div class="file-row"><div class="file-name">▤ ${escape(a.title)}</div>${button("view-artifact","Read →","text",`data-id="${a.id}"`)}</div>`).join("")}</div>` : ""}
     ${closed.length ? `<div class="panel"><div class="panel-title"><h2>Previous actions</h2><small>${closed.length} recorded</small></div>${closed.slice().reverse().map(a => renderAction(a,t)).join("")}</div>` : ""}</div>
-    <aside><div class="panel"><div class="panel-title"><h2>Completion evidence</h2><span class="pill">${verified} / ${t.definition.criteria.length}</span></div><p class="progress-caption">What needs to be true for this outcome.</p>${t.definition.criteria.map(c => {const check=checks[c.id]; const done=check?.satisfied && !check?.stale; return `<div class="criterion"><h3><span class="check ${done ? "verified" : ""}">${done ? "✓" : "○"}</span>${escape(c.description)}</h3><p>${escape(c.evidence_required)}</p><small>${done ? "Verified with recorded evidence" : check?.stale ? "New evidence — review again" : check ? "Not yet satisfied" : "Awaiting evidence"}</small>${committed ? `<br>${button("assess","Review evidence →","text",`data-id="${c.id}"`)}` : ""}</div>`;}).join("")}<div class="completion-foot">${committed ? button("complete","Verify completion & release ↗","primary wide",disabled(verified !== t.definition.criteria.length || t.runs.some(r=>r.status==="running"))) : `<small>${t.status === "COMPLETED" ? "Completion preserved in the archive." : "Completion requires an active commitment."}</small>`}</div></div>
+    <aside>${committed ? executionPanel(t,unavailable) : ""}<div class="panel"><div class="panel-title"><h2>Completion evidence</h2><span class="pill">${verified} / ${t.definition.criteria.length}</span></div><p class="progress-caption">What needs to be true for this outcome.</p>${t.definition.criteria.map(c => {const check=checks[c.id]; const done=check?.satisfied && !check?.stale; return `<div class="criterion"><h3><span class="check ${done ? "verified" : ""}">${done ? "✓" : "○"}</span>${escape(c.description)}</h3><p>${escape(c.evidence_required)}</p><small>${done ? "Verified with recorded evidence" : check?.stale ? "New evidence — review again" : check ? "Not yet satisfied" : "Awaiting evidence"}</small>${committed ? `<br>${button("assess","Review evidence →","text",`data-id="${c.id}"`)}` : ""}</div>`;}).join("")}<div class="completion-foot">${committed ? button("complete","Verify completion & release ↗","primary wide",disabled(verified !== t.definition.criteria.length || t.runs.some(r=>r.status==="running"))) : `<small>${t.status === "COMPLETED" ? "Completion preserved in the archive." : "Completion requires an active commitment."}</small>`}</div></div>
     ${gaps.length ? `<div class="panel"><div class="panel-title"><h2>Gaps to close</h2></div><ul class="simple-list">${gaps.map(g => `<li>↗ ${escape(g)}</li>`).join("")}</ul></div>` : ""}
-    <div class="panel"><div class="panel-title"><h2>Review cadence</h2></div>${committed ? `<form id="schedule-form" class="schedule-row"><label for="schedule-minutes">Review</label><select id="schedule-minutes" name="minutes">${[[0,"Manually"],[15,"Every 15 minutes"],[60,"Hourly"],[1440,"Daily"],[10080,"Weekly"]].map(([v,l]) => `<option value="${v}"${t.schedule_minutes===v ? " selected" : ""}>${l}</option>`).join("")}</select><button type="submit" class="btn small">Save</button></form>` : ""}<p class="small-note">Scheduled reviews evaluate new evidence and plan when work is ready. They do not execute actions. The application must be running.</p></div></aside></div>`;
+    <div class="panel"><div class="panel-title"><h2>Review cadence</h2></div>${committed ? `<form id="schedule-form" class="schedule-row"><label for="schedule-minutes">Review</label><select id="schedule-minutes" name="minutes">${[[0,"Manually"],[15,"Every 15 minutes"],[60,"Hourly"],[1440,"Daily"],[10080,"Weekly"]].map(([v,l]) => `<option value="${v}"${t.schedule_minutes===v ? " selected" : ""}>${l}</option>`).join("")}</select><button type="submit" class="btn small">Save</button></form>
+    <label class="check-option"><input type="checkbox" form="schedule-form" name="review_with_ai"${t.execution_policy.review_with_ai?" checked":""}><span>Use AI for reviews and planning</span></label>` : ""}<p class="small-note">${t.execution_policy.scheduled ? "Scheduled passes can run the tools you selected." : "Tools wait for you until scheduled execution is enabled."}  AI review applies to scheduled and on-demand passes and uses your Anthropic account. Keep the application running for scheduled work.</p></div></aside></div>`;
 }
 
 function renderAction(a,t) {
   const s = a.spec;
   const editable = t.status === "COMMITTED" && t.activity !== "paused";
   const running = t.runs.some(r => r.status === "running");
-  return `<article class="action-card"><div class="action-meta"><span>${escape(s.capability === "human_task" ? "Your action" : "Program action")} · ${s.estimated_hours}h</span><span>${escape(label(a.status))}</span></div><h3>${escape(s.title)}</h3><p>${escape(s.detail)}</p><div class="prediction"><b>${s.prediction_kind === "artifact_check" ? "EXPECTED ARTIFACT" : "PREDICTION"}</b>${escape(s.prediction)}<br><small>${a.due_at ? "Observation due " + date(a.due_at) : "Observe within " + s.observation_days + " days of execution"}</small></div><details><summary>Acceptance check</summary><p>${escape(s.acceptance_check)}</p></details>${s.lessons_applied.map(l => `<div class="lesson-use">↻ Lesson applied: ${escape(l.changed_decision)}</div>`).join("")}
-    <div class="action-footer">${editable && ["queued","failed"].includes(a.status) ? button("execute",s.capability === "human_task" ? "I did this" : "✧ Create artifact","primary small",`data-id="${a.id}"${disabled(running || (s.capability!=="human_task" && !state.settings.connected))}`) : ""}${a.executed_at ? button("observe","Record result","small",`data-id="${a.id}"`) : ""}${editable && ["queued","failed","awaiting_evidence"].includes(a.status) ? button("skip","Skip","text",`data-id="${a.id}"`) : ""}</div></article>`;
+  return `<article class="action-card"><div class="action-meta"><span>${escape(toolInfo(s.capability)?.name || s.capability)} · ${s.estimated_hours}h</span><span>${escape(label(a.status))}</span></div><h3>${escape(s.title)}</h3><p>${escape(s.detail)}</p><div class="prediction"><b>${s.prediction_kind === "artifact_check" ? "EXPECTED ARTIFACT" : "PREDICTION"}</b>${escape(s.prediction)}<br><small>${a.due_at ? "Observation due " + date(a.due_at) : "Observe within " + s.observation_days + (s.observation_days===1?" day":" days") + " of execution"}</small></div>${renderToolResult(t,a)}<details><summary>Acceptance check</summary><p>${escape(s.acceptance_check)}</p></details>${s.lessons_applied.map(l => `<div class="lesson-use">↻ Lesson applied: ${escape(l.changed_decision)}</div>`).join("")}
+    <div class="action-footer">${editable && ["queued","failed"].includes(a.status) ? button("execute",s.capability === "human_task" ? "I did this" : toolInfo(s.capability)?.mode==="local" ? "Run tool" : "✧ Create artifact","primary small",`data-id="${a.id}"${disabled(running || (toolInfo(s.capability)?.requires_model && !state.settings.connected))}`) : ""}${a.executed_at ? button("observe","Record result","small",`data-id="${a.id}"`) : ""}${editable && ["queued","failed","awaiting_evidence"].includes(a.status) ? button("skip","Skip","text",`data-id="${a.id}"`) : ""}</div></article>`;
 }
 
 function renderDefinition(t) {
   const d = t.definition;
-  return `<div class="two-col"><div><div class="panel"><div class="definition-title">Current state</div><p class="definition-text">${escape(d.current_state)}</p><hr><div class="definition-title">Desired state</div><p class="definition-text">${escape(d.desired_state)}</p></div><div class="panel"><div class="panel-title"><h2>Milestones</h2></div><ul class="simple-list">${d.milestones.map(m=>`<li><strong>${escape(m.title)}</strong><br>${escape(m.acceptance_check)}</li>`).join("") || '<li>No milestones defined.</li>'}</ul></div></div><div><div class="panel"><div class="panel-title"><h2>Constraints & unknowns</h2></div><ul class="simple-list">${d.constraints.map(x=>`<li>${escape(x)}</li>`).join("")}${d.unknowns.map(x=>`<li>Unknown: ${escape(x)}</li>`).join("") || (!d.constraints.length ? "<li>No additional constraints recorded.</li>" : "")}</ul><p class="small-note">Capacity: ${d.human_capacity_hours == null ? "not specified" : d.human_capacity_hours + " hours of open work"}</p></div><div class="panel"><div class="panel-title"><h2>Capability needs</h2></div><ul class="simple-list">${d.capability_needs.map(x=>`<li>${escape(x)}<span class="small-status">${["draft_document","analyze_sources"].includes(x) ? "Available with AI connection" : x==="human_task" ? "Performed by you" : "Requires a human step or additional integration"}</span></li>`).join("") || "<li>Human work, local drafting, and source analysis are available.</li>"}</ul></div>${d.questions.length ? `<div class="panel"><h2>Decisions made</h2>${d.questions.map(q=>`<p class="definition-text"><strong>${escape(q.question)}</strong><br>${escape(q.answer)}</p>`).join("")}</div>` : ""}</div></div><div class="notice">Definition version ${t.version}. The outcome stays fixed throughout this commitment. A different outcome starts a new trajectory.</div>`;
+  return `<div class="two-col"><div><div class="panel"><div class="definition-title">Current state</div><p class="definition-text">${escape(d.current_state)}</p><hr><div class="definition-title">Desired state</div><p class="definition-text">${escape(d.desired_state)}</p></div><div class="panel"><div class="panel-title"><h2>Milestones</h2></div><ul class="simple-list">${d.milestones.map(m=>`<li><strong>${escape(m.title)}</strong><br>${escape(m.acceptance_check)}</li>`).join("") || '<li>No milestones defined.</li>'}</ul></div></div><div><div class="panel"><div class="panel-title"><h2>Constraints & unknowns</h2></div><ul class="simple-list">${d.constraints.map(x=>`<li>${escape(x)}</li>`).join("")}${d.unknowns.map(x=>`<li>Unknown: ${escape(x)}</li>`).join("") || (!d.constraints.length ? "<li>No additional constraints recorded.</li>" : "")}</ul><p class="small-note">Capacity: ${d.human_capacity_hours == null ? "not specified" : d.human_capacity_hours + " hours of open work"}</p></div><div class="panel"><div class="panel-title"><h2>Capability needs</h2></div><ul class="simple-list">${d.capability_needs.map(x=>`<li>${escape(x)}<span class="small-status">${describeTool(x)}</span></li>`).join("") || "<li>Human work, local drafting, and source analysis are available.</li>"}</ul></div>${d.questions.length ? `<div class="panel"><h2>Decisions made</h2>${d.questions.map(q=>`<p class="definition-text"><strong>${escape(q.question)}</strong><br>${escape(q.answer)}</p>`).join("")}</div>` : ""}</div></div><div class="notice">Definition version ${t.version}. The outcome stays fixed throughout this commitment. A different outcome starts a new trajectory.</div>`;
 }
 
 function renderEditor() {
@@ -168,7 +171,7 @@ function renderEvidence(t) {
 
 function renderHistory(t) {
   const tokens = t.model_calls.reduce((sum,c)=>sum+c.input_tokens+c.output_tokens,0);
-  return `<div class="workspace-grid"><div class="panel"><div class="panel-title"><h2>The trajectory so far</h2><a class="btn text" href="/api/trajectories/${t.id}/export">Export full record ↓</a></div>${t.events.slice().reverse().map(e=>`<article class="timeline-item"><h3>${escape(label(e.kind))}</h3><p>${escape(e.detail)}</p><div class="item-date">${date(e.created_at)}</div></article>`).join("")}</div><aside><div class="panel"><h2>Work preserved</h2><ul class="simple-list"><li>${t.sources.length} sources</li><li>${t.actions.length} actions with predictions</li><li>${t.observations.length} observations</li><li>${t.lessons.filter(l=>l.status==="accepted").length} accepted lessons</li><li>${t.model_calls.length} model calls · ${tokens.toLocaleString()} tokens</li></ul><p class="small-note">Created ${date(t.created_at)}. Each source, result, and lesson belongs to this trajectory.</p></div><div class="panel"><h2>Recent runs</h2>${t.runs.slice(-8).reverse().map(r=>`<div class="evidence-item"><span class="badge">${escape(r.kind)} · ${escape(r.status)}</span><p>${escape(r.detail)}</p><div class="item-date">${date(r.created_at)}</div></div>`).join("") || '<p class="small-note">No AI runs yet.</p>'}</div></aside></div>`;
+  return `<div class="workspace-grid"><div class="panel"><div class="panel-title"><h2>The trajectory so far</h2><a class="btn text" href="/api/trajectories/${t.id}/export">Export full record ↓</a></div>${t.events.slice().reverse().map(e=>`<article class="timeline-item"><h3>${escape(label(e.kind))}</h3><p>${escape(e.detail)}</p><div class="item-date">${date(e.created_at)}</div></article>`).join("")}</div><aside><div class="panel"><h2>Work preserved</h2><ul class="simple-list"><li>${t.sources.length} sources</li><li>${t.actions.length} actions with predictions</li><li>${t.observations.length} observations</li><li>${t.lessons.filter(l=>l.status==="accepted").length} accepted lessons</li><li>${t.model_calls.length} model calls · ${tokens.toLocaleString()} tokens</li></ul><p class="small-note">Created ${date(t.created_at)}. Each source, result, and lesson belongs to this trajectory.</p></div><div class="panel"><h2>Recent runs</h2>${t.runs.slice(-8).reverse().map(r=>`<div class="evidence-item"><span class="badge">${escape(r.kind)} · ${escape(r.status)}</span><p>${escape(r.detail)}</p><div class="item-date">${date(r.created_at)}</div></div>`).join("") || '<p class="small-note">No runs yet.</p>'}</div></aside></div>`;
 }
 
 function modal(title, description, content) {
@@ -193,7 +196,8 @@ function showAssessment(criterionId) {
 }
 
 function showAction() {
-  modal("Add the next action", "Define what to do, how to check it, and what you expect before acting.", `<form id="action-form">${field("action-title","Action title")}${area("action-detail","What needs to happen?","",3)}<div class="field"><label for="action-capability">Who performs it?</label><select id="action-capability" name="capability"><option value="human_task">I do this</option><option value="draft_document">Program: draft a local document</option><option value="analyze_sources">Program: analyze supplied sources</option></select></div><div class="field"><label for="action-criterion">Which completion condition does it advance?</label><select name="criterion_id" id="action-criterion">${state.current.definition.criteria.map(c=>`<option value="${c.id}">${escape(c.description)}</option>`).join("")}</select></div>${area("action-acceptance","How will you check that the action is complete?","",2)}${area("action-prediction","What observable result do you predict?","",2)}<div class="field"><label for="action-prediction-kind">Prediction type</label><select id="action-prediction-kind" name="prediction_kind"><option value="effect">An observable effect or result</option><option value="artifact_check">A verifiable prerequisite artifact</option></select></div><div class="field-grid">${field("action-days","Observe within this many days","7","number")}${field("action-hours","Estimated effort in hours","1","number")}</div>${modalActions("Add action & prediction")}</form>`);
+  modal("Add the next action", "Define what to do, how to check it, and what you expect before acting.", `<form id="action-form">${field("action-title","Action title")}${area("action-detail","What needs to happen?","",3)}<div class="field"><label for="action-capability">Who performs it?</label><select id="action-capability" name="capability">${state.capabilities.map(c=>`<option value="${c.id}">${escape(c.name)} (${c.mode})</option>`).join("")}</select></div><div id="tool-fields"></div><div class="field"><label for="action-criterion">Which completion condition does it advance?</label><select name="criterion_id" id="action-criterion">${state.current.definition.criteria.map(c=>`<option value="${c.id}">${escape(c.description)}</option>`).join("")}</select></div>${area("action-acceptance","How will you check that the action is complete?","",2)}${area("action-prediction","What observable result do you predict?","",2)}<div class="field"><label for="action-prediction-kind">Prediction type</label><select id="action-prediction-kind" name="prediction_kind"><option value="effect">An observable effect or result</option><option value="artifact_check">A verifiable prerequisite artifact</option></select></div><div class="field-grid">${field("action-days","Observe within this many days","7","number")}${field("action-hours","Estimated effort in hours","1","number")}</div>${modalActions("Add action & prediction")}</form>`);
+  toolFields();
 }
 
 function showSettings() {
@@ -268,6 +272,8 @@ async function handleAction(target) {
   if (action === "cancel") {
     modal(state.current.status==="DRAFT"?"Discard this draft?":"Cancel this trajectory?","This releases the commitment and preserves the record. Work already performed remains in its history.",`<form id="cancel-form">${area("cancel-reason","Reason for cancellation","",3)}${modalActions("Cancel trajectory")}</form>`);return;
   }
+  if (action === "execution-settings") {showExecutionSettings();return;}
+  if (action === "adaptive") {await change("adaptive");toast("Adaptive pass started.");return;}
   if (action === "add-action") {showAction();return;}
   if (action === "observe") {showObservation(id);return;}
   if (action === "assess") {showAssessment(id);return;}
@@ -276,7 +282,7 @@ async function handleAction(target) {
   if (["accept-lesson","reject-lesson"].includes(action)) {await change(`lessons/${id}/${action==="accept-lesson"?"accepted":"rejected"}`);toast("Lesson review recorded.");return;}
   if (action === "view-artifact") {
     const a=state.current.artifacts.find(a=>a.id===id);
-    modal(a.title,"Generated work remains a draft until its acceptance checks are satisfied.",`<div class="artifact-preview"><pre>${escape(a.content)}</pre></div><div class="form-actions"><a class="btn primary" href="/api/trajectories/${state.current.id}/artifacts/${id}">Download Markdown ↓</a></div>`);return;
+    modal(a.title,"Review the output against the action and its acceptance check.",`<div class="artifact-preview"><pre>${escape(a.content)}</pre></div><div class="form-actions"><a class="btn primary" href="/api/trajectories/${state.current.id}/artifacts/${id}">Download Markdown ↓</a></div>`);return;
   }
   if (action === "view-source") {
     const s=state.current.sources.find(s=>s.id===id);
@@ -306,7 +312,15 @@ async function handleSubmit(form) {
     state.settings=await api("/settings",{api_key:get("settings-key"),model:get("settings-model"),daily_call_limit:Number(get("settings-limit"))});
     dialog.close();renderSidebar();if(state.current)renderWorkspace();toast("Connection settings saved. Model access is checked on your next AI run.");return;
   }
-  if (form.id==="schedule-form") {await change("schedule",{minutes:Number(get("minutes"))});toast("Review cadence saved.");return;}
+  if (form.id==="execution-form") {
+    await api(`/trajectories/${state.current.id}/execution`,{
+      tools:data.getAll("tools"),max_actions:Number(get("limit")),review_with_ai:data.has("review"),scheduled:data.has("scheduled"),
+      max_words:get("draft-limit")?Number(get("draft-limit")):null,
+      required_phrases:get("draft-phrases").split("\n").map(s=>s.trim()).filter(Boolean)
+    },"PUT");
+    dialog.close();await refresh();toast("Execution permissions saved for this trajectory.");return;
+  }
+  if (form.id==="schedule-form") {await change("schedule",{minutes:Number(get("minutes")),review_with_ai:data.has("review_with_ai")});toast("Review cadence saved.");return;}
   let path, body;
   if (form.id==="cancel-form") {path="cancel";body={reason:get("cancel-reason")};}
   if (form.id==="skip-form") {path=`actions/${form.dataset.id}/skip`;body={reason:get("skip-reason")};}
@@ -315,17 +329,20 @@ async function handleSubmit(form) {
     body={detail:get("observation-detail"),action_id:get("action_id")||null,source_id:get("source_id")||null,metric:get("observation-metric")||null,value:get("observation-value")===""?null:Number(get("observation-value")),verdict:get("verdict"),lesson:get("observation-lesson")};
   }
   if (form.id==="action-form") {
-    path="actions";body={title:get("action-title"),detail:get("action-detail"),capability:get("capability"),acceptance_check:get("action-acceptance"),prediction:get("action-prediction"),prediction_kind:get("prediction_kind"),observation_days:Number(get("action-days")),estimated_hours:Number(get("action-hours")),criterion_ids:[get("criterion_id")],depends_on:[],lessons_applied:[]};
+    path="actions";body={title:get("action-title"),detail:get("action-detail"),capability:get("capability"),acceptance_check:get("action-acceptance"),prediction:get("capability")==="check_text"?"All specified checks will pass.":get("action-prediction"),
+      input_id:get("input_id")||null,query:get("query")||null,max_words:get("max_words")?Number(get("max_words")):null,
+      required_phrases:get("required_phrases").split("\n").map(s=>s.trim()).filter(Boolean),prediction_kind:get("prediction_kind"),observation_days:Number(get("action-days")),estimated_hours:Number(get("action-hours")),criterion_ids:[get("criterion_id")],depends_on:[],lessons_applied:[]};
   }
   if (form.id==="assessment-form") {
     path="assessments";body={criterion_id:form.dataset.id,evidence_ids:data.getAll("evidence"),satisfied:get("satisfied")==="true",rationale:get("assess-rationale")};
     if(!body.evidence_ids.length)throw new Error("Select at least one supporting observation.");
   }
   if (form.id==="source-form") {
+    const tid=state.current.id;
     const sources=await readFiles(document.querySelector("#source-files").files);
     if(get("source-note"))sources.push({name:"context-note.md",content:get("source-note")});
     if(!sources.length)throw new Error("Choose a file or paste a note.");
-    for(const source of sources)await api(`/trajectories/${state.current.id}/sources`,source);
+    for(const source of sources)await api(`/trajectories/${tid}/sources`,source);
     dialog.close();await refresh();toast("Material added to this trajectory.");return;
   }
   if(path){await api(`/trajectories/${state.current.id}/${path}`,body);dialog.close();await refresh();toast("Recorded in this trajectory.");}
@@ -357,6 +374,7 @@ document.querySelector("#trajectory-list").addEventListener("click",event=>{
   if(id)loadTrajectory(id,"work").catch(error=>toast(error.message,true));
 });
 document.addEventListener("change",event=>{
+  if(event.target.id==="action-capability") toolFields();
   if(event.target.id==="goal-files") document.querySelector("#goal-file-tags").textContent=Array.from(event.target.files).map(f=>f.name).join(" · ");
 });
 document.addEventListener("dragover",event=>{
@@ -369,11 +387,12 @@ document.addEventListener("drop",event=>{
 dialog.addEventListener("click",event=>{if(event.target===dialog)dialog.close();});
 
 async function poll() {
-  if(state.busy || dialog.open)return;
+  if(state.busy || dialog.open || document.activeElement?.closest('#schedule-form,[form="schedule-form"]'))return;
   try {
     await bootstrap();
     if(state.current){
       const fresh=await api(`/trajectories/${state.current.id}`);
+      if(state.busy || dialog.open || state.current?.id!==fresh.id)return;
       const hadRun=state.current.runs.some(r=>r.status==="running");
       const changed=fresh.updated_at!==state.current.updated_at || fresh.events.length!==state.current.events.length || fresh.runs.some(r=>r.status==="running");
       const editing=state.current.status==="DRAFT" && !hadRun;

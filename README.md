@@ -2,7 +2,11 @@
 
 A dynamic AI planning and execution engine that pursues one goal at a time, compares predictions with real outcomes, and adapts through evidence. It stays committed until completion or cancellation, then becomes available for the next goal.
 
-**Version 0.1 — working local application.** Python, SQLite, and a browser interface. The earlier job-search prototype is a design reference, not a runtime dependency.
+**Version 0.2.0 · Adaptive Execution** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
+
+You can run a single tool, start a bounded pass or opt into scheduled execution for one trajectory. Select the tools it may use and how many steps it can take. Human tasks, lesson decisions and final acceptance stay with you.
+
+**Upgrading from 0.1** — Stop the old server and back up the data directory before the first launch. Version 0.2 adds tables automatically. Existing commitments and records are preserved. Automatic tool permissions start empty. Restore the backup if you need to return to 0.1. No new dependencies are required.
 
 ## Start
 
@@ -45,18 +49,37 @@ Without a key, you can use the complete manual workflow: define a goal, commit, 
 2. With AI configured, the program proposes a definition from the request and sources. Review its outcome, current/desired state, criteria, questions, gaps, constraints, milestones, capability needs, and optional capacity. You can also edit the definition manually.
 3. Answer any questions about your requirements, then select **Start trajectory**. Only one trajectory can own the engine. You can save other goals as drafts.
 4. Select **Plan next cycle**, or **Add action** to enter a known step. AI planning includes a separate critic pass; material concerns trigger a revision and another review. Invalid plans are rejected.
-5. For human steps, select **I did this** only after performing the action. For local program steps, select **Create artifact**. The program produces a downloadable Markdown artifact from supplied material. Neither action declares that the terminal goal is complete.
+5. For human steps, select **I did this** only after performing the action. For program steps, select **Run tool** or **Create artifact**. The program produces a downloadable Markdown artifact from supplied material. Neither action declares that the terminal goal is complete.
 6. Select **Record result** when evidence arrives. Compare the result to the original prediction, or leave it unresolved. General observations can also be recorded without an action. Optional numeric measurements support metric criteria.
 7. Use **Evaluate** for AI evaluation and lesson proposals. You accept or reject lessons. The next plan receives accepted lessons from this trajectory and records which decision each applied lesson changed. Evidence may also produce an explicitly labeled AI assessment of current state and remaining gaps; the original definition stays intact.
 8. Work through or skip open actions before asking for the next plan. Runs may finish while results are pending. Unobserved outcomes remain unknown.
 9. Review the evidence for each completion condition. Human acceptance requires your rationale and cited observations. Metric checks compare the latest recorded measurement against the agreed target. New evidence makes an earlier assessment require review again.
 10. Select **Verify completion & release** when all conditions are supported. The server checks them transactionally, archives the trajectory, and releases the engine. **Cancel trajectory** also releases it and preserves the record, with a cancellation reason.
 
-**Pause, failure, budget exhaustion, and waiting preserve the commitment.** A model cannot change the terminal outcome or declare unsupported success. In this first version the active definition is fixed; to pursue a different outcome, cancel and start a new trajectory.
+**Pause, failure, budget exhaustion, and waiting preserve the commitment.** A model cannot change the terminal outcome or declare unsupported success. The active definition is fixed. To pursue a different outcome, cancel and start a new trajectory.
+
+## Adaptive execution
+
+**Try it offline.** Add a text file when you create your goal. Start the trajectory, then choose **Add action → Check text**. Select the file, set a word limit or required phrases, and save the action. Under **Adaptive execution → Choose tools**, select **Check text**, leave AI review off and save. Select **Run a pass**. The previous action now shows the count, any missing phrases and the result. Open the report to inspect it.
+
+| Tool | Inputs and output |
+| --- | --- |
+| Check text | One source or artifact. Counts whitespace-separated words and checks required phrases as case-insensitive substrings. Evaluates whether every selected rule passed. |
+| Find passages | One source or artifact and a literal query. Counts matching lines and shows up to 25 excerpts with line numbers. |
+| Summarize CSV | A comma-separated CSV with a header and up to 100 columns. Counts rows and blank cells and reports min, mean and max for numeric columns. |
+| Draft or revise | AI uses source and artifact excerpts. Optional draft checks apply to every draft for this trajectory. A failed check triggers one corrective attempt within the model budget. Review notes stay separate from the download. |
+| Analyze sources | AI compares the supplied material and creates a Markdown analysis with source references. |
+| Human action | You perform the work and record the outcome. The engine cannot dispatch it automatically. |
+
+**Choose tools** applies only to that trajectory. Clear the selections to disable automatic dispatch. You can always start a single action yourself. Local tools operate on stored inputs, without a model or access to arbitrary file paths. Selecting an AI tool permits that tool to use Anthropic even if AI review is off.
+
+**Run a pass** executes up to the selected number of queued program actions (one to five). Enable AI review to evaluate new observations and propose a plan when there is no open work. If a lesson needs a decision, open **Evidence & lessons** and accept or reject it. An unmet text rule stops the remaining steps in the pass. Check the next suggested action, model calls and history under **Timeline**.
+
+**Review the result.** Creating a document only establishes that an output exists. You can record feedback, use an output as input for another local check or add general evidence. Subsequent planning receives approved lessons and recent draft excerpts. The current approach can show its previous strategy and which evidence changed a decision.
 
 ## Scheduled review
 
-The active workspace offers manual, 15-minute, hourly, daily, or weekly review. It is off by default. Scheduled reviews evaluate new evidence and propose another plan when open work is finished. They do not execute actions. Waiting for reality does not cause repeated model calls.
+Choose a cadence under **Review cadence**. The default is manual. Select **Use AI for reviews and planning** to allow new evidence to trigger AI reviews and a new plan when the queue is empty. This setting is shared with on-demand passes. New trajectories start with AI reviews off. Existing 0.1 schedules retain AI reviews until you change the setting. To run permitted actions on a schedule, also enable **Run these tools on each scheduled review** in **Manage tools**. For offline scheduled execution select only local tools and leave AI review off. Switching the cadence back to manual turns scheduled dispatch off. Pausing keeps the commitment and stops new work.
 
 The application must remain running for scheduled reviews. The schedule persists across restarts. Runs have a 15-minute recovery lease, a maximum of eight provider calls, and a 90-second request timeout. If a process is lost, expired runs become interrupted and the same commitment can resume. Pausing or cancelling fences off late results immediately. Because the available program actions only create local database artifacts, retrying them cannot repeat an external submission.
 
@@ -73,15 +96,15 @@ The application must remain running for scheduled reviews. The schedule persists
 - Keep the next trajectory's context separate from earlier work.
 - Export the complete trajectory as JSON and generated artifacts as Markdown.
 
-## Deliberate first-version limits
+## Current limits
 
 PDF/image parsing, browsing, repository execution, email, external submissions, and other service integrations are not implemented. The capability list makes missing needs visible; they require a human step or an additional adapter. No capability is acquired merely because a model proposes it.
 
-Domain-specific entity schemas, cross-trajectory lesson promotion, active-definition amendments, and autonomous action dispatch are future extensions. The present workflow uses general sources, milestones, actions, observations, metrics, and lessons. It does not need job-search fields or templates.
+Domain-specific entity schemas, shared lesson promotion, active definition amendments and external actions are future extensions. The present workflow uses general sources, milestones, actions, observations, metrics, and lessons. It does not need job-search fields or templates.
 
 Model context is bounded: source excerpts are marked explicitly, recent work/evidence and up to 30 accepted lessons are supplied, and requests exceeding 180,000 context characters are refused. Original records remain intact. This is not yet a retrieval system for arbitrarily large knowledge bases.
 
-The model provider was verified against mocked HTTP responses in tests. A live model call was not made during the build because this application had no configured API key. Tests demonstrate orchestration and data integrity, not that a model guarantees better real-world outcomes.
+An isolated live writing trial produced a 16-word notice after an initial 30-word example missed its length and wording requirements. The trial is a single controlled example. See [the validation record](VALIDATION.md) for the earlier failure, exact scope and limitations.
 
 ## Data and recovery
 
@@ -96,6 +119,7 @@ For a complete backup, stop the application and copy the entire `data` directory
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests
 node --check app/ui/app.js
+node --check app/ui/execution.js
 ```
 
 Node.js is only needed for the optional JavaScript syntax check; the application has no frontend build step. On macOS or Linux, use `.venv/bin/python` for the test command.
@@ -104,9 +128,12 @@ The tests cover lifecycle races, immutable history, scope checks, capacity, pred
 
 See [VALIDATION.md](VALIDATION.md) for the build's verification record and [the architecture](Pure_Trajectory_Architecture.md) for the larger design.
 
+Run `python validate_adaptation.py --live` only if you want the optional live provider exercise. It sends a fictional seed swap example to the configured Anthropic account and uses a temporary database. It makes up to eight billable requests per invocation, subject to the configured lower limit. That test database has its own counter, separate from the installed application's daily usage. It leaves your active trajectory untouched.
+
 ## Source layout
 
 ```text
+app/capabilities.py Tool registry and local text, search and CSV handlers
 app/models.py       Validated definitions, plans, observations, evaluations
 app/storage.py      Canonical records, constraints, immutable history
 app/engine.py       Lifecycle, ownership, action/evidence/completion rules

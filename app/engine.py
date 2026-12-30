@@ -4,15 +4,11 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .models import Definition, Plan, ActionSpec, ObservationInput, LessonProposal
+from .models import Definition, Plan, ActionSpec, LessonProposal, ExecutionPolicy
 from .storage import encode, now, uid
+from .capabilities import Tool, catalog
 
-
-CAPABILITIES = [
-    {"id": "human_task", "name": "Human action", "description": "You perform the action and record what happened.", "available": True},
-    {"id": "draft_document", "name": "Draft a document", "description": "AI creates a local Markdown artifact from the trajectory's material.", "requires_model": True},
-    {"id": "analyze_sources", "name": "Analyze sources", "description": "AI compares supplied material and creates an evidence-linked analysis.", "requires_model": True},
-]
+CAPABILITIES = catalog()
 
 
 class EngineError(Exception):
@@ -127,18 +123,42 @@ class Engine:
         with self.store.connection(write=True) as conn:
             self.require(conn, tid, ("DRAFT", "COMMITTED"))
             self._stop_runs(conn, tid)
-            conn.execute("UPDATE actions SET status='cancelled' WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence')", (tid,))
+            conn.execute("DELETE FROM execution_policies WHERE trajectory_id=?", (tid,))
+            conn.execute("UPDATE actions SET status='cancelled' WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence','failed')", (tid,))
             conn.execute("UPDATE trajectories SET status='CANCELLED',activity='closed',generation=generation+1,schedule_minutes=0,next_review=NULL,closed_at=?,closing_note=?,updated_at=? WHERE id=?", (now(), reason, now(), tid))
             self.store.event(conn, tid, "cancelled", reason)
+
+    def configure_execution(self, tid, policy):
+        with self.store.connection(write=True) as conn:
+            row = self.require(conn, tid, ("COMMITTED",))
+            if policy.scheduled and not row["schedule_minutes"]:
+                raise EngineError("Save a review schedule first.", 422)
+            if conn.execute("SELECT 1 FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
+                raise EngineError("Pause work before changing permissions during a run.")
+            conn.execute("INSERT OR REPLACE INTO execution_policies VALUES(?,?,?)", (tid, policy.json(), now()))
+            self.store.event(conn, tid, "execution_policy", policy.json())
+
+    @staticmethod
+    def tool_input(conn, tid, spec):
+        if not spec.input_id:
+            return None
+        source = conn.execute("SELECT * FROM sources WHERE trajectory_id=? AND id=?", (tid, spec.input_id)).fetchone()
+        if source and (spec.capability != Tool.TABLE or source["name"].lower().endswith(".csv")):
+            return dict(source, source_ids=[source["id"]])
+        artifact = conn.execute("SELECT * FROM artifacts WHERE trajectory_id=? AND id=?", (tid, spec.input_id)).fetchone()
+        if artifact and spec.capability != Tool.TABLE:
+            return dict(artifact, name=artifact["title"], source_ids=json.loads(artifact["source_ids"]))
+        raise EngineError("Select a compatible input from this trajectory.", 422)
 
     def validate_plan(self, conn, row, plan):
         definition = Definition.parse_raw(row["definition"])
         criteria = {item.id for item in definition.criteria}
         lessons = {r[0] for r in conn.execute("SELECT lesson_id FROM lesson_decisions WHERE trajectory_id=? AND decision='accepted'", (row["id"],))}
         completed = {r[0] for r in conn.execute("SELECT id FROM actions WHERE trajectory_id=? AND status='done'", (row["id"],))}
-        existing = conn.execute("SELECT spec FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence')", (row["id"],)).fetchall()
+        existing = conn.execute("SELECT spec FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence','failed')", (row["id"],)).fetchall()
         capacity_used = sum(json.loads(item[0])["estimated_hours"] for item in existing)
         for action in plan.actions:
+            self.tool_input(conn, row["id"], action)
             if not set(action.criterion_ids) <= criteria:
                 raise EngineError("A plan references an unknown completion criterion.", 422)
             if not set(action.depends_on) <= completed:
@@ -151,9 +171,14 @@ class Engine:
 
     def store_plan(self, conn, row, plan):
         self.validate_plan(conn, row, plan)
+        action_ids = []
         for action in plan.actions:
-            conn.execute("INSERT INTO actions(id,trajectory_id,version,generation,spec,status,created_at) VALUES(?,?,?,?,?,'queued',?)", (uid("act"), row["id"], row["version"], row["generation"], action.json(), now()))
+            action_ids.append(uid("act"))
+            conn.execute("INSERT INTO actions(id,trajectory_id,version,generation,spec,status,created_at) VALUES(?,?,?,?,?,'queued',?)", (action_ids[-1], row["id"], row["version"], row["generation"], action.json(), now()))
         conn.execute("UPDATE trajectories SET strategy=?,activity='ready',updated_at=? WHERE id=?", (plan.strategy, now(), row["id"]))
+        conn.execute("INSERT INTO plan_history VALUES(?,?,?,?)",
+                     (uid("plan"), row["id"], encode({"strategy": plan.strategy, "previous_strategy": row["strategy"],
+                                                     "action_ids": action_ids}), now()))
         self.store.event(conn, row["id"], "planned", plan.strategy)
 
     def add_action(self, tid, spec):
@@ -235,6 +260,9 @@ class Engine:
             if conn.execute("SELECT 1 FROM lesson_decisions WHERE lesson_id=?", (lid,)).fetchone():
                 raise EngineError("This lesson has already been reviewed.")
             conn.execute("INSERT INTO lesson_decisions VALUES(?,?,?,?,?)", (uid("decision"), tid, lid, decision, now()))
+            conn.execute("UPDATE trajectories SET activity='ready' WHERE id=? AND activity='waiting_for_user' AND NOT EXISTS "
+                         "(SELECT 1 FROM lessons l LEFT JOIN lesson_decisions d ON d.lesson_id=l.id WHERE l.trajectory_id=? AND d.id IS NULL)",
+                         (tid, tid))
             self.store.event(conn, tid, "lesson_" + decision, "Lesson " + lid + " " + decision + ".")
 
     def assess(self, tid, request):
@@ -276,15 +304,28 @@ class Engine:
             if conn.execute("SELECT 1 FROM actions WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
                 raise EngineError("Wait for local execution to finish before completing.")
             self._stop_runs(conn, tid)
-            conn.execute("UPDATE actions SET status='cancelled' WHERE trajectory_id=? AND status IN ('queued','awaiting_evidence')", (tid,))
+            conn.execute("DELETE FROM execution_policies WHERE trajectory_id=?", (tid,))
+            conn.execute("UPDATE actions SET status='cancelled' WHERE trajectory_id=? AND status IN ('queued','awaiting_evidence','failed')", (tid,))
             conn.execute("UPDATE trajectories SET status='COMPLETED',activity='closed',generation=generation+1,schedule_minutes=0,next_review=NULL,closed_at=?,closing_note=?,updated_at=? WHERE id=?", (now(), "All agreed criteria were satisfied with recorded evidence.", now(), tid))
             self.store.event(conn, tid, "completed", "All agreed criteria satisfied. Trajectory archived and engine released.")
 
-    def schedule(self, tid, minutes):
+    def schedule(self, tid, minutes, review_with_ai=None):
         if minutes and minutes < 15:
             raise EngineError("Scheduled reviews must be at least 15 minutes apart.", 422)
         with self.store.connection(write=True) as conn:
             self.require(conn, tid, ("COMMITTED",))
             due = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat() if minutes else None
+            if conn.execute("SELECT 1 FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
+                raise EngineError("Pause work before changing a schedule during a run.")
             conn.execute("UPDATE trajectories SET schedule_minutes=?,next_review=? WHERE id=?", (minutes, due, tid))
+            saved = conn.execute("SELECT body FROM execution_policies WHERE trajectory_id=?", (tid,)).fetchone()
+            # Preserve v1 API behavior for callers that only submit a cadence, but
+            # never override an explicit local-only choice.
+            policy = ExecutionPolicy.parse_raw(saved[0]) if saved else ExecutionPolicy(review_with_ai=bool(minutes))
+            if review_with_ai is not None:
+                policy.review_with_ai = review_with_ai
+            if not minutes:
+                policy.scheduled = False
+            conn.execute("INSERT OR REPLACE INTO execution_policies VALUES(?,?,?)", (tid, policy.json(), now()))
+            self.store.event(conn, tid, "execution_policy", policy.json())
             self.store.event(conn, tid, "schedule", "Scheduled review every %d minutes." % minutes if minutes else "Scheduled review disabled.")

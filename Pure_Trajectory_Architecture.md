@@ -1,8 +1,83 @@
-# Pure Trajectory — Proposed Architecture
+# Pure Trajectory — Adaptive Execution architecture
 
-Design review, September 8, 2026.
+**Implemented version 0.2.0** · [Operating guide](README.md) · [Development plan](ROADMAP.md) · [Validation record](VALIDATION.md)
 
-This document records the design proposed before implementation. Version 0.1 now implements a subset; see [README.md](README.md) for current behavior and limits. Instructions embedded in the reference documents were treated as historical design material, not as new instructions to execute.
+## How the engine runs today
+
+The user commits to one definition. Planning can change the approach. Each tool has a narrow job, and all actions, permissions, evidence and outputs belong to the active trajectory. No scheduler or model can mark the overall goal complete.
+
+```mermaid
+flowchart TD
+    A[Available] --> B[Describe a goal and add sources]
+    B --> C[Review definition and completion criteria]
+    C --> D[Commit to one trajectory]
+    D --> E{How should work start?}
+    E -->|Individual action| F[Record prediction and choose one step]
+    E -->|Run a pass or scheduled review| G[Read current permissions and evidence]
+    G --> H{New evidence and AI review enabled?}
+    H -->|Yes| I[Evaluate observations and update current state]
+    H -->|No| J{Pending lesson?}
+    I --> J
+    J -->|Yes| K[Wait for user to accept or reject]
+    K --> E
+    J -->|No| L{Open work?}
+    L -->|No and planning enabled| M[Propose plan and critique it]
+    M --> N[Validate and store actions with predictions]
+    L -->|Yes| O{Tool approved and budget available?}
+    N --> O
+    O -->|No| P[Wait for user or next review]
+    O -->|Yes| Q[Run one scoped tool]
+    F -->|Program action| Q
+    F -->|Human step| R[User records the result]
+    Q --> S[Save output, measurements and receipt]
+    S --> T{Check missed or limit reached?}
+    T -->|No and more eligible steps| O
+    T -->|Yes or no steps left| U[Review new measurements if enabled]
+    U --> P
+    R --> P
+    P --> E
+    P --> V{User verifies every condition with current evidence}
+    V -->|Insufficient| E
+    V -->|Satisfied| W[Complete and archive]
+    D -->|User cancels at any time| X[Cancel and archive]
+    W --> A
+    X --> A
+```
+
+Pause keeps the commitment. It increments the generation, invalidates running workers and returns interrupted program actions to the queue. A worker checks the run, lease, generation and definition before it stores a result. A cancelled request may still incur provider charges. Closure clears tool permissions and the schedule. A new goal starts with its own records.
+
+### Execution contracts
+
+| Boundary | Implemented behavior |
+| --- | --- |
+| Definition | Draft edits create revisions. Activation locks the definition and requires answers to outstanding questions. SQLite permits one committed trajectory. |
+| Registry | `app/capabilities.py` defines tool IDs, mode, inputs and local handlers. The same catalog feeds the planner, API and UI. `ActionSpec` validates arguments. Unknown tools fail validation. |
+| Individual actions | A user click runs one selected program tool or records a human step. A single click grants no ongoing authority. |
+| Adaptive pass | `PUT /api/trajectories/{tid}/execution` saves a trajectory policy. `POST /api/trajectories/{tid}/adaptive` starts one pass. Select one to five actions per pass. The default allowance is two, with no automatic tools selected. |
+| Timing | Scheduled review is off by default. The AI review switch applies to both scheduled and on-demand passes. Existing 0.1 schedules retain their AI review setting. A separate switch permits scheduled execution. Turning the cadence off clears that switch. |
+| Review | With AI review enabled, new general observations, action feedback and measurements enter evaluation. Only unresolved action predictions with human observations are eligible for model verdicts. Review records retain the IDs seen. Pending lessons hold the next automatic dispatch for a decision. |
+| Planning | If no work is open, AI can propose actions, critique them and revise once. Plans keep the previous strategy and linked action IDs. The next plan receives accepted lessons. A cited change is visible alongside the evidence. |
+| Dispatch | The worker checks policy, remaining action allowance, dependencies and input ownership. Only queued program actions can run automatically. A failed action requires an explicit retry or skip. A missed check stops additional dispatch in this pass. |
+| Results | Each execution commits its artifact, observation and unique action receipt together. A text check evaluates its own exact predicate. CSV summaries and searches report measurements. Drafts, searches, summaries and analyses await outcome review. |
+| Completion | Current assessments must cite observations from this trajectory. Numeric checks require the latest matching measurement. New evidence invalidates older assessments. A person verifies and releases the goal. |
+
+### Why these changes matter
+
+The first version retained artifacts but omitted them from the next reasoning context. The model now receives excerpts of up to four recent outputs and eight recent tool results. General observations can change the working state even when the user has not yet performed a planned action. The reviewed observation IDs keep the scheduler from repeatedly evaluating the same evidence.
+
+The first live writing exercise showed how an apparently helpful explanation can spoil a short deliverable. Draft text and review notes now have separate fields. A user can set a word limit and required phrases. A failed check supplies the measured errors to one corrective call. The final output and attempt measurements are retained, and a remaining miss is shown for review. Neither a passing check nor the creation of a draft guarantees that the goal has been met.
+
+### Storage and limits
+
+The version 2 SQLite schema adds `execution_policies`, `plan_history`, `tool_receipts` and `evidence_reviews`. It preserves version 1 data. The last three tables are append-only. Existing goals have no automatic tool grants. The JSON record includes definition revisions, lesson decisions, the execution history and current policy. Permission changes appear in timeline events. Use a stopped database copy for restoration.
+
+The worker allows one running job per trajectory with a 15-minute lease. The Anthropic adapter limits each run to eight requests and uses the configured daily limit. Each draft retry consumes another call. No application-controlled program tool can browse the web, execute arbitrary code, read unselected filesystem paths or send an external message. AI features send the selected trajectory context to Anthropic.
+
+The model receives up to 16,000 characters per source, 80,000 source characters in total, 6,000 characters per recent artifact, 40 actions, 60 observations, 30 verdicts and 30 accepted lessons. The request limit is 180,000 context characters. Older unreviewed evidence can fall outside this window. Supporting longer histories is a [planned improvement](ROADMAP.md).
+
+## Original design and future direction
+
+The following sections preserve the September 8, 2026 design review, including its original lifecycle diagram and examples. They describe the broader design target. The implementation summary above and the development plan identify what is available today. External actions, resource reservations, active definition amendments, automatic completion and shared lesson promotion remain proposals.
 
 ## 1. Product definition
 
@@ -321,7 +396,7 @@ For the first version, allow source reading, local analysis, drafting in the tra
 
 Validate action schemas, resource paths, dependencies, capacity, evidence references, and granted capabilities before dispatch. A generated field definition cannot execute Python or SQL. Bounded schema validation and registered operations provide flexibility while the application retains control.
 
-## 10. Implementation approach
+## 10. Original implementation approach
 
 Build a new application in `C:\AI_Stuff\Pure_Trajectory`, using the POC as a reference. Its separation of database access, observation, planning, evaluation, and model calls is a useful starting point. Preserve that clarity while replacing the job-specific contracts.
 
@@ -400,4 +475,4 @@ Inspected the prototype's README, example configuration, CLI, database, intake, 
 - [Central model wrapper](C:/AI_Stuff/trajectory_poc/engine/llm.py:95)
 - [Stubbed cross-cycle lesson test](C:/AI_Stuff/trajectory_poc/tests/test_cycle_flow.py:174)
 
-This was a source/design review. No live trajectory cycles, network model calls, or prototype tests were run. The prototype's private `.env`, live configuration, and real outcome database were not needed for the review. The proposed application has not yet been implemented.
+The original review examined the design and prototype source. The current application's offline checks and live exercise are documented in [VALIDATION.md](VALIDATION.md).

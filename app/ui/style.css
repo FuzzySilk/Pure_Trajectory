@@ -10,3 +10,16 @@ dialog{border:1px solid #d7e1cf;border-radius:12px;padding:0;width:min(640px,cal
 .mobile-settings{display:none}
 @media(max-width:570px){.mobile-settings{display:inline-flex;border:0;background:none;font-size:19px;color:#6b8460;padding:5px}.sidebar nav{display:flex;gap:6px;overflow:auto;margin-top:12px}.sidebar .nav-group-label,.sidebar .nav-empty{display:none}.sidebar .nav-item{width:auto;max-width:200px;flex:none;padding:8px 10px;font-size:10px}.sidebar .nav-item .nav-name{max-width:165px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.automation{background:linear-gradient(140deg,#f4fbf3,#fff);border-color:#b8d5bc}
+.automation .panel-title{flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.automation p,.tool-output p,.lesson-use p{font-size:13px;line-height:1.6;overflow-wrap:anywhere;margin:8px 0}
+.automation .action-footer{margin:14px 0 12px;flex-wrap:wrap}
+.automation small,.tool-option small{color:#4a675c;line-height:1.6}
+.automation .run-summary{border-top:1px solid var(--line);padding-top:10px}
+.tool-option{line-height:1.5;padding:11px 12px}
+.tool-output{padding:12px 15px;background:#f4f7ef;border-radius:8px;margin:14px 0;font-size:13px}
+.review-needed{margin-top:9px}
+.field[hidden]{display:none}
+#execution-form .field{margin-top:18px}
+#tool-fields{margin-bottom:18px}

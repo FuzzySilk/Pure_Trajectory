@@ -26,14 +26,19 @@ outcome. Preserve user refinements in the existing definition while considering 
 Do not require a prewritten domain template. Propose concise measurable completion criteria;
 human_acceptance is appropriate for subjective quality. Unknown user requirements must appear in questions.
 Use plain language. Ground current_state in the sources; identify which parts are unknown. Propose relevant
-milestones, gaps, capability needs and constraints. Available mechanisms are human_task, draft_document,
-and analyze_sources. Other capabilities must be described as missing, not promised. Leave human capacity
+milestones, gaps, capability needs and constraints. Use the supplied tool catalog and exact tool IDs in capability_needs. Other capabilities must be described as missing, not promised. Leave human capacity
 null unless the user supplied it. This is a proposal the user will review before activation.""",
     "plan": """Propose a small useful next plan advancing the approved outcome. Each action must reference
 real criterion IDs and have a concrete acceptance check and prediction recorded BEFORE execution.
 For prerequisite artifacts use prediction_kind=artifact_check; for external effects use effect.
 human_task is performed by the user. draft_document and analyze_sources generate local Markdown artifacts
 using only the provided material; they do not browse, send, run code, submit, or edit external files.
+Use the tool catalog. Choose one or two useful actions. Use check_text for verifiable length or phrase
+checks with an existing input_id plus max_words and/or required_phrases. Use find_passages with an
+existing input_id and query. summarize_csv needs a CSV source input_id. Inputs are exact source or
+artifact IDs, never file paths or future results. Omit arguments that a tool does not use. A new
+artifact can be checked on the following cycle. Try a different tactic after a miss. Use an accepted
+lesson when relevant and record the concrete difference. A previous draft is available in artifacts.
 List any existing prerequisite action IDs in depends_on (only done actions can be prerequisites).
 Do not duplicate unfinished work. Respect human capacity, constraints and available capabilities.
 When a lesson changes a decision, cite its real ID and explain that specific change. Cite only accepted lessons.
@@ -41,7 +46,10 @@ Do not force a domain-specific schedule. Choose an observation window that fits 
     "critic": """Review the proposed plan against the approved outcome, constraints, actual capabilities,
 evidence, capacity, checkability, and accepted lessons. Point out material issues, particularly unsupported
 assumptions, proxy progress and predictions that cannot be checked. Return sound only if no material issue remains.""",
-    "evaluate": """Evaluate only actions with actual recorded evidence. Compare each original prediction to
+    "evaluate": """Review new observations, including general evidence without an action. General evidence can
+support lessons and state updates. Return verdicts only for IDs in eligible_verdict_ids. Omit verdicts
+for actions already judged by a person or a deterministic check. A tool receipt alone cannot establish
+quality. Use an empty verdicts array if no actions qualify. Compare each original prediction to
 the evidence. Use hit, miss, partial, or unresolved. Unknown is not failure and generated prose is not a
 real-world result. Cite real observation IDs. Never infer no_response merely from elapsed time.
 Propose at most three useful lessons, grounded in specific observations; one observation means low confidence.
@@ -53,7 +61,11 @@ generated prose. If no state update is supported, use null.""",
 Markdown document, not a claim that you performed an external action. Use only provided source material
 and clearly distinguish supported findings from proposed work and uncertainty. Cite source IDs where
 appropriate. Do not invent experimental results, external research, quotations, or completed human actions.
-Include an honest limitations section when source material is incomplete.""",
+Put ONLY the requested deliverable in markdown. Honor format, word limits, phrases and the approved
+outcome even when a planned step suggests extra text. For plain text, omit Markdown formatting.
+Keep your title, comments, evidence explanation, counts, checks and limitations outside the deliverable.
+Use review_notes for caveats and questions. Keep review_notes short. A previous_attempt and failed_checks
+mean that your last draft failed a mechanical check. Correct it and return the replacement deliverable.""",
 }
 
 
@@ -70,8 +82,8 @@ class Reasoner:
             raise ModelError("Connect an Anthropic API key in Settings to use AI. Manual work remains available.")
         call_id = uid("call")
         with self.store.connection(write=True) as conn:
-            current = conn.execute("SELECT r.status,t.generation,t.version FROM runs r JOIN trajectories t ON t.id=r.trajectory_id WHERE r.id=?", (run["id"],)).fetchone()
-            if not current or current["status"] != "running" or current["generation"] != run["generation"] or current["version"] != run["version"]:
+            current = conn.execute("SELECT r.status,t.generation,t.version,r.lease_until FROM runs r JOIN trajectories t ON t.id=r.trajectory_id WHERE r.id=?", (run["id"],)).fetchone()
+            if not current or current["status"] != "running" or current["lease_until"] < now() or current["generation"] != run["generation"] or current["version"] != run["version"]:
                 raise ModelError("This run was stopped or its definition changed.")
             count = conn.execute("SELECT COUNT(*) FROM model_calls WHERE created_at>=?", (now()[:10],)).fetchone()[0]
             if count >= self.settings.daily_call_limit:

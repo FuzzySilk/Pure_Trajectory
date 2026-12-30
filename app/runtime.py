@@ -1,12 +1,17 @@
 """Bounded background work with durable ownership and cancellation fencing."""
-import json
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+from .capabilities import REGISTRY, Result, Tool, catalog, check_rules
 from .engine import EngineError
-from .models import Definition, Plan, Critique, Evaluation, ArtifactOutput, ActionSpec
+from .models import Definition, Plan, Critique, Evaluation, ArtifactOutput, ActionSpec, ExecutionPolicy
 from .storage import encode, now, uid
+
+
+log = logging.getLogger(__name__)
+OPEN = {"queued", "running", "awaiting_evidence", "failed"}
 
 
 class Runtime:
@@ -36,12 +41,27 @@ class Runtime:
                 conn.execute("UPDATE trajectories SET activity='blocked' WHERE id=? AND status='COMMITTED' AND activity!='paused'", (run["trajectory_id"],))
                 self.store.event(conn, run["trajectory_id"], "recovered", "A worker was interrupted. Local work can be resumed without releasing the commitment.")
 
-    def begin(self, tid, kind):
+    def begin(self, tid, kind, action_id=None):
         self.recover_expired()
-        if not self.reasoner.available:
+        if kind in ("prepare", "cycle", "evaluate") and not self.reasoner.available:
             raise EngineError("Connect AI in Settings first. You can still add actions and record evidence manually.", 422)
         with self.store.connection(write=True) as conn:
             row = self.engine.require(conn, tid, ("DRAFT",) if kind == "prepare" else ("COMMITTED",))
+            if kind == "execute" and action_id:
+                action = self.engine.action(conn, tid, action_id)
+                spec = ActionSpec.parse_raw(action["spec"])
+                if spec.capability == Tool.HUMAN or action["status"] not in ("queued", "failed"):
+                    raise EngineError("This program action is not ready.")
+                if REGISTRY[spec.capability].mode == "model" and not self.reasoner.available:
+                    raise EngineError("Connect AI to run this action.", 422)
+            if kind in ("adaptive", "scheduled"):
+                policy = self._policy(conn, tid)
+                if kind == "scheduled" and not row["schedule_minutes"]:
+                    raise EngineError("Scheduled reviews have been disabled.")
+                if kind == "adaptive" and not policy.tools:
+                    raise EngineError("Choose tools under Adaptive execution first.", 422)
+                if row["activity"] == "blocked":
+                    raise EngineError("Resume work before running another automatic pass.")
             if row["activity"] == "paused":
                 raise EngineError("Resume the trajectory before running work.")
             if conn.execute("SELECT 1 FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
@@ -54,7 +74,7 @@ class Runtime:
             return run
 
     def submit(self, tid, kind, action_id=None):
-        run = self.begin(tid, kind)
+        run = self.begin(tid, kind, action_id)
         self.pool.submit(self.perform, run, action_id)
         return run
 
@@ -68,6 +88,11 @@ class Runtime:
             raise EngineError("This result belongs to a stopped or outdated run and will not be applied.")
         return row
 
+    @staticmethod
+    def _policy(conn, tid):
+        saved = conn.execute("SELECT body FROM execution_policies WHERE trajectory_id=?", (tid,)).fetchone()
+        return ExecutionPolicy.parse_raw(saved[0]) if saved else ExecutionPolicy()
+
     def context(self, tid):
         snapshot = self.engine.snapshot(tid)
         # Explicit bounded excerpts. Original sources remain intact in storage and export.
@@ -80,6 +105,16 @@ class Runtime:
                             "excerpted": len(excerpt) < len(source["content"]), "original_characters": len(source["content"])})
         return {
             "trajectory_id": tid, "original_request": snapshot["original_request"],
+            "tools": catalog(), "execution_policy": snapshot["execution_policy"],
+            "artifacts": [dict(a, content=a["content"][:6000], excerpted=len(a["content"]) > 6000)
+                          for a in snapshot["artifacts"][-4:]],
+            "recent_results": [r["body"] for r in snapshot["tool_receipts"][-8:]],
+            "eligible_verdict_ids": [a["id"] for a in snapshot["actions"][-40:]
+                                     if a["status"] == "awaiting_evidence" and any(
+                                         o["action_id"] == a["id"] and o["origin"] == "human"
+                                         for o in snapshot["observations"][-60:])],
+            "last_review": snapshot["evidence_reviews"][-1]["body"]["summary"] if snapshot["evidence_reviews"] else None,
+            "decision_count": len(snapshot["lesson_decisions"]),
             "definition": snapshot["definition"], "strategy": snapshot["strategy"],
             "working_state": snapshot["state_assessments"][-1]["body"] if snapshot["state_assessments"] else None,
             "sources": sources, "actions": snapshot["actions"][-40:],
@@ -96,10 +131,16 @@ class Runtime:
             elif run["kind"] == "cycle":
                 self._cycle(run)
             elif run["kind"] == "evaluate":
-                self._evaluate(run)
-                self.finish(run, "Evidence evaluated. Review proposed lessons before applying them.")
+                if self._evaluate(run):
+                    self.finish(run, "Evidence evaluated. Review proposed lessons before applying them.")
+                else:
+                    self.finish(run, "Record observations or measurements to evaluate this trajectory.")
             elif run["kind"] == "execute":
-                self._artifact(run, action_id)
+                result = self._execute(run, action_id)
+                self.finish(run, "Tool result recorded. Review the output and any remaining checks.",
+                            "waiting_for_evidence" if result.verdict == "unresolved" else "ready")
+            elif run["kind"] in ("adaptive", "scheduled"):
+                self._adaptive(run)
             else:
                 raise EngineError("Unknown run type.", 422)
         except Exception as exc:
@@ -110,11 +151,13 @@ class Runtime:
                     self.guard(conn, run)
                     conn.execute("UPDATE runs SET status='failed',detail=?,finished_at=? WHERE id=?", (message, now(), run["id"]))
                     conn.execute("UPDATE trajectories SET activity='blocked',updated_at=? WHERE id=?", (now(), run["trajectory_id"]))
-                    if action_id:
-                        conn.execute("UPDATE actions SET status='failed' WHERE id=? AND trajectory_id=? AND status='running'", (action_id, run["trajectory_id"]))
+                    conn.execute("UPDATE actions SET status='failed' WHERE trajectory_id=? AND status='running'", (run["trajectory_id"],))
                     self.store.event(conn, run["trajectory_id"], "run_failed", message)
                 except EngineError:
-                    conn.execute("UPDATE runs SET status='stale',detail=?,finished_at=? WHERE id=? AND status='running'", ("Result discarded because ownership or definition changed.", now(), run["id"]))
+                    # Leave expired leases for recovery so a running action is re-queued.
+                    conn.execute("UPDATE runs SET status='stale',detail=?,finished_at=? WHERE id=? AND status='running' AND lease_until>=?",
+                                 ("Result discarded because ownership or definition changed.", now(), run["id"], now()))
+            self.recover_expired()
 
     def finish(self, run, detail, activity="ready"):
         with self.store.connection(write=True) as conn:
@@ -140,10 +183,16 @@ class Runtime:
         snapshot = self.engine.snapshot(tid)
         if self._unevaluated(snapshot):
             self._evaluate(run)
-        context = self.context(tid)
-        if any(item["status"] in ("queued", "running", "awaiting_evidence") for item in context["actions"]):
+        snapshot = self.engine.snapshot(tid)
+        if any(item["status"] in OPEN for item in snapshot["actions"]):
             self.finish(run, "Current work is still open. Continue its actions or record results before planning another cycle.", "waiting_for_evidence")
             return
+        self._plan(run)
+        self.finish(run, "Next plan recorded with predictions. Actions are ready to execute.")
+
+    def _plan(self, run):
+        tid = run["trajectory_id"]
+        context = self.context(tid)
         plan = self.reasoner.generate(Plan, "plan", context, run)
         review = dict(context, proposed_plan=plan.dict())
         critique = self.reasoner.generate(Critique, "critic", review, run)
@@ -156,22 +205,25 @@ class Runtime:
             row = self.guard(conn, run)
             self._context_is_current(conn, tid, context)
             # A human may add a plan while reasoning happens. Never duplicate it.
-            if conn.execute("SELECT 1 FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence')", (tid,)).fetchone():
+            if conn.execute("SELECT 1 FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence','failed')", (tid,)).fetchone():
                 raise EngineError("New work was added while planning. The AI plan was not applied.")
             self.engine.store_plan(conn, row, plan)
             self.store.event(conn, tid, "critique", "Plan reviewed: " + ("; ".join(critique.concerns) or "No material concerns remain."))
-            self._finish(conn, run, "Next plan recorded with predictions. Actions are ready to execute.")
+            conn.execute("UPDATE trajectories SET activity='running' WHERE id=?", (tid,))
 
     @staticmethod
     def _unevaluated(snapshot):
-        latest = {}
-        for evaluation in snapshot["evaluations"]:
-            if evaluation["action_id"] and (evaluation["origin"] == "model" or evaluation["verdict"] != "unresolved"):
-                latest[evaluation["action_id"]] = evaluation["created_at"]
-        return any(obs["action_id"] and obs["created_at"] > latest.get(obs["action_id"], "") for obs in snapshot["observations"])
+        # Receipt-only drafts wait for human feedback. General observations and
+        # deterministic measurements both count, including already judged misses.
+        reviewed = {oid for review in snapshot["evidence_reviews"] for oid in review["body"]["observation_ids"]}
+        return any(o["origin"] in ("human", "measurement") and o["id"] not in reviewed
+                   for o in snapshot["observations"][-60:])
 
     @staticmethod
     def _context_is_current(conn, tid, context):
+        decisions = conn.execute("SELECT COUNT(*) FROM lesson_decisions WHERE trajectory_id=?", (tid,)).fetchone()[0]
+        if decisions != context["decision_count"]:
+            raise EngineError("Lesson decisions changed during the run. Retry with the latest decisions.")
         source_ids = {row[0] for row in conn.execute("SELECT id FROM sources WHERE trajectory_id=?", (tid,))}
         latest_observation = conn.execute("SELECT id FROM observations WHERE trajectory_id=? ORDER BY created_at DESC,id DESC LIMIT 1", (tid,)).fetchone()
         context_latest = context["observations"][-1]["id"] if context["observations"] else None
@@ -181,7 +233,7 @@ class Runtime:
     def _evaluate(self, run):
         tid = run["trajectory_id"]
         context = self.context(tid)
-        if not any(item["action_id"] for item in context["observations"]):
+        if not any(item["origin"] in ("human", "measurement") for item in context["observations"]):
             return
         result = self.reasoner.generate(Evaluation, "evaluate", context, run)
         evidence = {item["id"]: item for item in context["observations"]}
@@ -189,12 +241,12 @@ class Runtime:
         seen = set()
         for verdict in result.verdicts:
             action = actions.get(verdict.action_id)
-            if not action or not action["executed_at"] or action["status"] in ("skipped", "cancelled") or verdict.action_id in seen:
+            if not action or verdict.action_id not in context["eligible_verdict_ids"] or verdict.action_id in seen:
                 raise EngineError("The evaluator referenced an invalid action.", 422)
             seen.add(verdict.action_id)
             if not verdict.evidence_ids or not set(verdict.evidence_ids) <= set(evidence):
                 raise EngineError("An evaluation must cite recorded evidence.", 422)
-            if not any(evidence[oid]["action_id"] == verdict.action_id for oid in verdict.evidence_ids):
+            if not any(evidence[oid]["action_id"] == verdict.action_id and evidence[oid]["origin"] == "human" for oid in verdict.evidence_ids):
                 raise EngineError("An evaluation must cite evidence for its action.", 422)
         for lesson in result.lessons:
             if not set(lesson.evidence_ids) <= set(evidence):
@@ -216,53 +268,184 @@ class Runtime:
                     conn.execute("INSERT INTO lessons VALUES(?,?,?,?)", (uid("lesson"), tid, lesson.json(), now()))
             if result.state_assessment:
                 conn.execute("INSERT INTO state_assessments VALUES(?,?,?,?)", (uid("state"), tid, result.state_assessment.json(), now()))
+            conn.execute("INSERT INTO evidence_reviews VALUES(?,?,?,?,?)", (
+                uid("review"), tid, run["id"], encode({"observation_ids": list(evidence), "summary": result.summary}), now()))
             self.store.event(conn, tid, "evaluated", result.summary)
+        return True
 
-    def _artifact(self, run, aid):
+    def _execute(self, run, aid, automatic=False):
         tid = run["trajectory_id"]
         with self.store.connection(write=True) as conn:
             self.guard(conn, run)
             action = self.engine.action(conn, tid, aid)
             spec = ActionSpec.parse_raw(action["spec"])
-            if spec.capability == "human_task" or action["status"] not in ("queued", "failed"):
-                raise EngineError("This local action is not ready to execute.")
+            tool = REGISTRY[spec.capability]
+            if tool.mode == "human" or action["status"] not in (("queued",) if automatic else ("queued", "failed")):
+                raise EngineError("This program action is not ready.")
+            if automatic:
+                if conn.execute("""SELECT 1 FROM lessons l LEFT JOIN lesson_decisions d ON d.lesson_id=l.id
+                                   WHERE l.trajectory_id=? AND d.id IS NULL""", (tid,)).fetchone():
+                    raise EngineError("Review the newly proposed lesson before continuing.")
+                policy = self._policy(conn, tid)
+                used = conn.execute("SELECT count(*) FROM tool_receipts WHERE run_id=?", (run["id"],)).fetchone()[0]
+                if (spec.capability not in policy.tools or used >= policy.max_actions or
+                        (run["kind"] == "scheduled" and not policy.scheduled)):
+                    raise EngineError("Automatic execution is no longer authorized.")
             self.engine.check_dependencies(conn, tid, spec)
+            item = self.engine.tool_input(conn, tid, spec)
             conn.execute("UPDATE actions SET status='running' WHERE id=?", (aid,))
-        context = self.context(tid)
-        artifact = self.reasoner.generate(ArtifactOutput, "artifact", dict(context, selected_action=spec.dict()), run)
-        if not set(artifact.source_ids) <= {source["id"] for source in context["sources"]}:
-            raise EngineError("The artifact cites a source outside this trajectory.", 422)
+            self.store.event(conn, tid, "tool_started", tool.name + " - " + spec.title)
+        context, notes, attempts = None, None, []
+        if tool.mode == "model":
+            context = self.context(tid)
+            policy = ExecutionPolicy.parse_obj(context["execution_policy"])
+            inputs = dict(context, selected_action=spec.dict())
+            checks = spec.capability == Tool.DRAFT and (policy.max_words or policy.required_phrases)
+            output = self.reasoner.generate(ArtifactOutput, "artifact", inputs, run)
+            if checks:
+                attempts.append(check_rules(policy, output.markdown))
+                if not attempts[0]["passed"]:
+                    with self.store.connection(write=True) as conn:
+                        self.guard(conn, run)
+                        self._context_is_current(conn, tid, context)
+                        self.store.event(conn, tid, "draft_retry", "Draft failed the saved checks. Retrying once.")
+                    output = self.reasoner.generate(ArtifactOutput, "artifact", dict(
+                        inputs, previous_attempt=output.markdown, failed_checks=attempts[0]), run)
+                    attempts.append(check_rules(policy, output.markdown))
+            notes = output.review_notes
+            if not set(output.source_ids) <= {source["id"] for source in context["sources"]}:
+                raise EngineError("The artifact cites a source outside this trajectory.", 422)
+            detail = "Created " + output.title + ". Quality and predicted effect still need review."
+            if attempts:
+                outcome = "passed" if attempts[-1]["passed"] else "failed after one revision"
+                detail += f" Draft checks {outcome} ({attempts[-1]['words']} words)."
+                if attempts[-1]["missing"]:
+                    detail += " Missing: " + ", ".join(attempts[-1]["missing"])
+            result = Result(output.title, output.markdown, detail, attempts[-1] if attempts else {}, output.source_ids)
+        else:
+            try:
+                result = tool.execute(spec, item)
+            except ValueError as exc:
+                raise EngineError(str(exc), 422) from None
         with self.store.connection(write=True) as conn:
             self.guard(conn, run)
-            artifact_id = uid("artifact")
-            conn.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)", (artifact_id, tid, aid, artifact.title, artifact.markdown, encode(artifact.source_ids), now()))
+            if context:
+                self._context_is_current(conn, tid, context)
+            self.engine.check_dependencies(conn, tid, spec)
+            artifact_id, oid, stamp = uid("artifact"), uid("obs"), now()
+            conn.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+                         (artifact_id, tid, aid, result.title, result.markdown, encode(result.source_ids), stamp))
             due = (datetime.now(timezone.utc) + timedelta(days=spec.observation_days)).isoformat()
-            conn.execute("UPDATE actions SET status='awaiting_evidence',executed_at=?,due_at=? WHERE id=?", (now(), due, aid))
-            conn.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)", (uid("obs"), tid, aid, None, "Local artifact created: %s (%s). Its quality and predicted effect have not yet been accepted." % (artifact.title, artifact_id), None, None, "executor", now()))
-            self.store.event(conn, tid, "artifact_created", "Created " + artifact.title + ". Review the artifact and record its result.")
-            self._finish(conn, run, "Local artifact created. Awaiting review and outcome evidence.", "waiting_for_evidence")
+            conn.execute("UPDATE actions SET status='awaiting_evidence',executed_at=?,due_at=? WHERE id=?", (stamp, due, aid))
+            origin = "measurement" if result.measurements else "executor"
+            source_id = spec.input_id if spec.input_id in result.source_ids else None
+            conn.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)",
+                         (oid, tid, aid, source_id, result.detail, None, None, origin, stamp))
+            if result.verdict != "unresolved":
+                self.engine._verdict(conn, tid, {"action_id": aid, "verdict": result.verdict,
+                                                 "explanation": result.detail, "evidence_ids": [oid]}, origin)
+            receipt = {"tool": spec.capability, "input_id": spec.input_id, "artifact_id": artifact_id,
+                       "observation_id": oid, "measurements": result.measurements, "verdict": result.verdict,
+                       "automatic": automatic, "detail": result.detail, "review_notes": notes,
+                       "draft_checks": attempts}
+            conn.execute("INSERT INTO tool_receipts VALUES(?,?,?,?,?,?)",
+                         (uid("receipt"), tid, run["id"], aid, encode(receipt), stamp))
+            self.store.event(conn, tid, "tool_result", tool.name + " - " + result.detail)
+        return result
+
+    @staticmethod
+    def _ready_for_completion(snapshot):
+        latest = {a["criterion_id"]: a for a in snapshot["assessments"] if a["version"] == snapshot["version"]}
+        newest = snapshot["observations"][-1]["created_at"] if snapshot["observations"] else ""
+        return all(c["id"] in latest and latest[c["id"]]["satisfied"] and latest[c["id"]]["created_at"] >= newest
+                   for c in snapshot["definition"]["criteria"])
+
+    def _eligible(self, snapshot, policy):
+        return [a for a in snapshot["actions"] if a["status"] == "queued"
+                and a["spec"]["capability"] in policy.tools
+                and (REGISTRY[a["spec"]["capability"]].mode != "model" or self.reasoner.available)]
+
+    @staticmethod
+    def _pending_lesson(snapshot):
+        return any(lesson["status"] == "proposed" for lesson in snapshot["lessons"])
+
+    def _adaptive(self, run):
+        tid = run["trajectory_id"]
+        snapshot = self.engine.snapshot(tid)
+        policy = ExecutionPolicy.parse_obj(snapshot["execution_policy"])
+        dispatch = run["kind"] == "adaptive" or policy.scheduled
+        review = self.reasoner.available and policy.review_with_ai
+        if self._ready_for_completion(snapshot):
+            return self.finish(run, "All conditions have evidence. Verify completion to release the engine.")
+        if self._pending_lesson(snapshot):
+            return self.finish(run, "Review proposed lessons before continuing.", "waiting_for_user")
+        if review and self._unevaluated(snapshot):
+            self._evaluate(run)
+            snapshot = self.engine.snapshot(tid)
+        if self._pending_lesson(snapshot):
+            return self.finish(run, "Review proposed lessons before continuing.", "waiting_for_user")
+        if not any(a["status"] in OPEN for a in snapshot["actions"]) and review:
+            self._plan(run)
+            snapshot = self.engine.snapshot(tid)
+        if not dispatch:
+            return self.finish(run, "Scheduled review complete. Actions await your direction.")
+        count = 0
+        for action in self._eligible(snapshot, policy)[:policy.max_actions]:
+            result = self._execute(run, action["id"], automatic=True)
+            count += 1
+            if result.verdict == "miss" or result.measurements.get("passed") is False:
+                break
+        snapshot = self.engine.snapshot(tid)
+        if review and self._unevaluated(snapshot):
+            with self.store.connection() as conn:
+                calls = conn.execute("SELECT count(*) FROM model_calls WHERE run_id=?", (run["id"],)).fetchone()[0]
+            if calls < 8:
+                self._evaluate(run)
+                snapshot = self.engine.snapshot(tid)
+        if self._pending_lesson(snapshot):
+            message = "Review proposed lessons before continuing."
+        elif not count and not review and not any(a["status"] in OPEN for a in snapshot["actions"]):
+            message = "Add a program action, or enable AI review with a configured connection to plan work."
+        elif self._eligible(snapshot, policy):
+            message = "Additional permitted steps remain for the next pass."
+        elif any(a["status"] in OPEN for a in snapshot["actions"]):
+            message = "Review outputs or attend to remaining actions."
+        else:
+            message = "Review completion evidence or plan the next cycle."
+        self.finish(run, f"Ran {count} permitted action" + ("." if count == 1 else "s.") + " " + message,
+                    "waiting_for_user" if self._pending_lesson(snapshot) else "ready")
 
     def tick(self):
         self.recover_expired()
         with self.store.connection(write=True) as conn:
-            row = conn.execute("SELECT * FROM trajectories WHERE status='COMMITTED' AND schedule_minutes>0 AND next_review<=? AND activity NOT IN ('paused','blocked','running')", (now(),)).fetchone()
+            row = conn.execute("""SELECT * FROM trajectories WHERE status='COMMITTED' AND schedule_minutes>0
+                               AND next_review<=? AND activity NOT IN ('paused','blocked','running')""", (now(),)).fetchone()
             if row is None:
                 return
             tid = row["id"]
             due = (datetime.now(timezone.utc) + timedelta(minutes=row["schedule_minutes"])).isoformat()
             conn.execute("UPDATE trajectories SET next_review=? WHERE id=?", (due, tid))
         snapshot = self.engine.snapshot(tid)
-        open_work = any(item["status"] in ("queued", "running", "awaiting_evidence") for item in snapshot["actions"])
-        if self.reasoner.available and (not open_work or self._unevaluated(snapshot)):
-            try:
-                self.submit(tid, "cycle")
-            except EngineError:
-                pass
+        policy = ExecutionPolicy.parse_obj(snapshot["execution_policy"])
+        if self._ready_for_completion(snapshot) or self._pending_lesson(snapshot):
+            return
+        open_work = any(item["status"] in OPEN for item in snapshot["actions"])
+        # An all-local plan can finish entirely in one pass. Require new human input
+        # before scheduling another plan, or the model could keep checking the same file.
+        prior = [r for r in snapshot["runs"] if r["kind"] in ("scheduled", "adaptive") and r["status"] == "succeeded"]
+        last = prior[-1]["created_at"] if prior else ""
+        changed = not last or any(e["created_at"] > last and e["kind"] in (
+            "source_added", "observation", "lesson_accepted", "lesson_rejected", "action_skipped",
+            "execution_policy", "action_executed") for e in snapshot["events"])
+        review = self.reasoner.available and policy.review_with_ai
+        ready = policy.scheduled and self._eligible(snapshot, policy)
+        if ready or (review and (self._unevaluated(snapshot) or (not open_work and changed))):
+            self.submit(tid, "scheduled")
 
     def _scheduler(self):
         while not self.stop.wait(15):
             try:
                 self.tick()
-            except Exception:
-                # A scheduler failure must not free or replace a trajectory.
-                continue
+            except Exception as exc:
+                # Avoid logging provider bodies, source contents or secrets.
+                log.error("Scheduled review failed (%s). The commitment is preserved.", type(exc).__name__)

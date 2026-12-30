@@ -12,7 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .config import Settings
 from .engine import CAPABILITIES, Engine, EngineError
 from .models import (CreateTrajectory, DefinitionEdit, SourceInput, ActionSpec, ObservationInput,
-                     AssessmentInput, ReasonInput, ScheduleInput, SettingsInput)
+                     AssessmentInput, ReasonInput, ScheduleInput, SettingsInput, ExecutionPolicy)
 from .reasoning import Reasoner
 from .runtime import Runtime
 from .storage import Store, encode
@@ -32,7 +32,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
         yield
         runtime.shutdown()
 
-    app = FastAPI(title="Pure Trajectory", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Pure Trajectory", version="0.2.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.engine, app.state.runtime, app.state.settings = engine, runtime, settings
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -67,7 +67,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "application": "pure-trajectory", "version": "0.1.0"}
+        return {"status": "ok", "application": "pure-trajectory", "version": "0.2.0"}
 
     @app.post("/api/shutdown")
     def shutdown():
@@ -178,9 +178,18 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
     def evaluate(tid: str):
         return runtime.submit(tid, "evaluate")
 
+    @app.put("/api/trajectories/{tid}/execution")
+    def configure_execution(tid: str, body: ExecutionPolicy):
+        engine.configure_execution(tid, body)
+        return engine.snapshot(tid)
+
+    @app.post("/api/trajectories/{tid}/adaptive", status_code=202)
+    def adaptive(tid: str):
+        return runtime.submit(tid, "adaptive")
+
     @app.post("/api/trajectories/{tid}/schedule")
     def schedule(tid: str, body: ScheduleInput):
-        engine.schedule(tid, body.minutes)
+        engine.schedule(tid, body.minutes, body.review_with_ai)
         return engine.snapshot(tid)
 
     @app.get("/api/trajectories/{tid}/export")
