@@ -2,7 +2,7 @@
 
 A dynamic AI planning and execution engine that pursues one goal at a time, compares predictions with real outcomes, and adapts through evidence. It stays committed until completion or cancellation, then becomes available for the next goal.
 
-**Version 0.3.0 · Research & Evidence (development build)** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
+**Version 0.3.0 · Research & Evidence** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
 
 You can run a single tool, start a bounded pass or opt into scheduled execution for one trajectory. Select the tools it may use and how many steps it can take. Human tasks, lesson decisions and final acceptance stay with you.
 
@@ -81,7 +81,7 @@ Up to five links appear per query. The server keeps previews in memory for up to
 | --- | --- |
 | Check text | One source or artifact. Counts whitespace-separated words and checks required phrases as case-insensitive substrings. Evaluates whether every selected rule passed. |
 | Find passages | One source or artifact and a literal query. Counts matching lines and shows up to 25 excerpts with line numbers. |
-| Summarize CSV | A comma-separated CSV with a header and up to 100 columns. Counts rows and blank cells and reports min, mean and max for numeric columns. |
+| Summarize CSV | A comma-separated CSV with a header and up to 100 columns. Counts rows and blank cells. The report and execution receipt include the minimum, mean and maximum for numeric columns using the available values. |
 | Draft or revise | AI uses source and artifact excerpts. Optional draft checks apply to every draft for this trajectory. A failed check triggers one corrective attempt within the model budget. Review notes stay separate from the download. |
 | Analyze sources | AI compares the supplied material and creates a Markdown analysis with source references. |
 | Search the web | One approved public query to Brave. Review temporary links and save findings with source URLs. |
@@ -122,7 +122,7 @@ Domain-specific entity schemas, shared lesson promotion, active definition amend
 
 Model context includes marked source excerpts, recent work, selected older evidence and up to 30 accepted lessons. Requests exceeding 180,000 context characters are refused. Original records remain intact. This is not yet a retrieval system for arbitrarily large knowledge bases.
 
-An isolated live writing trial produced a 16-word notice after an initial 30-word example missed its length and wording requirements. The trial is a single controlled example. See [the validation record](VALIDATION.md) for the earlier failure, exact scope and limitations.
+A successful text check establishes only the specified length and phrase requirements. Review the factual claims before accepting a report. The [validation record](VALIDATION.md) covers live writing and sensor analysis exercises, including a report that passed a wording check while overstating what the missing data prevented.
 
 ## Data and recovery
 

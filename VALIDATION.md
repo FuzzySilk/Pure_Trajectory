@@ -2,9 +2,9 @@
 
 ## Research and evidence
 
-All 62 offline tests passed on the installed Windows development build with Python 3.10. All three browser scripts passed syntax checks. Starlette emitted a pending deprecation warning for the multipart import. The local schema 2 database was backed up and checked before startup. The migrated schema 3 database passed the SQLite integrity check.
+All 64 offline tests passed on Windows with Python 3.10, including in a fresh virtual environment installed from the release tree. First startup in that environment showed an empty workspace and no configured keys. Python compilation, dependency checks and all three browser script syntax checks passed. The development environment emitted a Starlette pending deprecation warning for the multipart import. The local schema 2 database was backed up and checked before startup. The migrated schema 3 database passed the SQLite integrity check.
 
-The Brave integration returned five links for a public Python documentation query using the configured key. The browser check used a separate temporary database and a simulated search result. It exercised the exact-query confirmation, preview, linked finding and pending review count, and verified that enabling automatic search exposed the query approval list. No browser errors appeared.
+A live adaptive pass with one approved Python documentation query returned five preview links, including the official Python documentation. The application recorded one Brave request and the result count. The saved snapshot contained no preview URLs or credentials. The pass used no model calls. The browser check used a separate temporary database and a simulated search result. It exercised the exact-query confirmation, preview, linked finding and pending review count, and verified that enabling automatic search exposed the query approval list. No browser errors appeared.
 
 The offline tests use isolated stores and simulated provider responses. They cover search permissions, request limits, expired previews, secret handling, source notes, exports, PDF parsing, chained actions, tied timestamps and evidence selection. A 122-observation history required multiple reviews. Every pending ID entered review, with older relevant and lesson-linked material still available. The tests check inclusion in the model context, which may be excerpted.
 
@@ -20,8 +20,15 @@ A synthetic CSV contained readings 2, 4 and one blank. The prediction was that a
 | 2 | 5 | A revised plan's first action failed contract validation twice. Field diagnostics localized the problem. |
 | 3 | 5 | The critic misread a per-pass allowance as a lifetime limit and questioned a valid output link. |
 | 4 | 5 | The planner and critic accepted the plan. Analysis and the local check ran. The subsequent evaluator attempted an ineligible verdict, so the engine rejected the review. |
+| 5 | 5 | All stages passed with the restricted review schema. The report excluded the blank and gave the correct mean. |
+| 6 | 5 | The saved review and both verdicts passed verification. Manual inspection found an unsupported claim that no further statistics could be derived. |
+| 7 | 5 | Passed after adding structured numeric measurements and clarifying how missing values affect analysis. Checked the full report, persisted review and both verdicts. |
 
-These four isolated attempts used 19 Anthropic calls. The live exercise remains incomplete. The planner now receives explicit tool requirements and per-pass capacity. The provider schema now omits verdicts when there are no eligible actions. A simulated provider test sends an invalid verdict anyway, then corrects the response within the existing budget. The measurement stays intact. A separate offline scenario verifies that the revised analysis cites the accepted lesson, the check reads its actual output, and final acceptance stays with the user.
+The planner now receives explicit tool requirements and per-pass capacity. The provider schema omits verdicts when there are no eligible actions. A simulated provider test sends an invalid verdict anyway, then corrects the response within the existing budget. The measurement stays intact.
+
+**Release validation passed.** The final report led with coverage and identified C as missing for an unknown reason. It listed the two observed readings, A = 2 and B = 4, with a mean of 3 calculated only from those readings. It cited the approved lesson in the analysis action. The text check used the actual report. Reopening the temporary database confirmed that the final review included this measurement, the original miss and measured hit remained intact, and the goal still awaited human acceptance.
+
+The seven isolated attempts used 34 Anthropic calls, including 15 for the three release checks. These exercises use a supplied lesson and expected phrases. The extra checks cover this specific example. General factual accuracy still requires human review.
 
 To repeat the live exercise, use `python validate_research.py --live`. It uses up to seven billable model requests in a separate temporary database with search disabled. Each invocation has its own usage counter.
 

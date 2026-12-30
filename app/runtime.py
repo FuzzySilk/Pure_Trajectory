@@ -100,6 +100,17 @@ class Runtime:
         saved = conn.execute("SELECT body FROM execution_policies WHERE trajectory_id=?", (tid,)).fetchone()
         return ExecutionPolicy.parse_raw(saved[0]) if saved else ExecutionPolicy()
 
+    @staticmethod
+    def _recent_result(receipt):
+        body = receipt["body"]
+        measures = body.get("measurements", {})
+        columns = measures.get("numeric_columns", [])
+        if len(columns) <= 5:
+            return body
+        # Bound the extra model context for wide CSVs. The stored receipt stays complete.
+        return dict(body, measurements=dict(measures, numeric_columns=columns[:5],
+                                            omitted_numeric_columns=len(columns) - 5))
+
     def context(self, tid):
         snapshot = self.engine.snapshot(tid)
         # Explicit bounded excerpts. Original sources remain intact in storage and export.
@@ -122,7 +133,7 @@ class Runtime:
             "tools": [tool for tool in catalog() if tool["mode"] != "web" or self.research.available], "execution_policy": snapshot["execution_policy"],
             "artifacts": [dict(a, content=a["content"][:6000], excerpted=len(a["content"]) > 6000)
                           for a in snapshot["artifacts"][-4:]],
-            "recent_results": [r["body"] for r in snapshot["tool_receipts"][-8:]],
+            "recent_results": [self._recent_result(r) for r in snapshot["tool_receipts"][-8:]],
             "new_observation_ids": [o["id"] for o in observations if o["id"] in pending_set],
             "unreviewed_count": len(pending),
             "eligible_verdict_ids": [a["id"] for a in actions

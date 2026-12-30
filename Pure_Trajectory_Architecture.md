@@ -69,6 +69,10 @@ Pause keeps the commitment. It increments the generation, invalidates running wo
 | Results | Each successful execution commits its observation and unique receipt together with any generated artifact. A text check evaluates its own exact predicate. CSV summaries and searches report measurements. Drafts, searches, summaries and analyses await outcome review. |
 | Completion | Current assessments must cite observations from this trajectory. Numeric checks require the latest matching measurement. New evidence invalidates older assessments. A person verifies and releases the goal. |
 
+### Numeric evidence in an analysis
+
+The CSV tool records each numeric column's position, name, present and missing counts, minimum, mean and maximum alongside the input ID. Empty cells do not contribute to the statistics. The full receipt stays with the trajectory. The model receives the first five numeric columns per recent receipt and a count of any omitted columns. The analysis instructions ask it to check its claims against the measured values. A text check can verify the presence of wording, while the user still reviews the factual interpretation.
+
 ### What crosses the research boundary
 
 A manual search shows the exact query before the user sends it. Automatic execution requires the web tool and an exact match in the trajectory's approved query list. The runtime checks both at selection and again when it reserves a request. A separate database-wide UTC allowance defaults to 20 requests per day. The adapter sends only the query, search options and authentication to a fixed Brave endpoint. It follows no redirects and never retrieves the linked pages.

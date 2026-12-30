@@ -79,19 +79,24 @@ def csv_summary(spec, item):
         raise ValueError("The CSV could not be read. Check quoting and field sizes.") from None
     lines = ["# CSV summary", "", f"{item['name']} · {count} data rows", "",
              "| Column | Present | Empty | Min | Mean | Max |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
-    for name, column in zip(header, columns):
+    numeric = []
+    for index, (name, column) in enumerate(zip(header, columns), 1):
         values = "— | — | —"
         if column:
             try:
                 nums = [float(v) for v in column]
                 if all(math.isfinite(n) for n in nums):
-                    values = f"{min(nums):.8g} | {fmean(nums):.8g} | {max(nums):.8g}"
+                    low, mean, high = min(nums), fmean(nums), max(nums)
+                    values = f"{low:.8g} | {mean:.8g} | {high:.8g}"
+                    numeric.append({"column": index, "name": name[:160], "present": len(nums),
+                                    "empty": count - len(nums), "min": low, "mean": mean, "max": high})
             except (ValueError, OverflowError):
                 pass
         label = " ".join(name.split()).replace("|", "&#124;")[:160]
         lines.append(f"| {label} | {len(column)} | {count-len(column)} | {values} |")
     detail = f"Read {count} data rows in {len(header)} columns. Empty cells excluded from numeric summaries."
-    return Result("CSV summary", "\n".join(lines), detail, {"rows": count, "columns": len(header)}, item["source_ids"])
+    measurements = {"rows": count, "columns": len(header), "numeric_columns": numeric}
+    return Result("CSV summary", "\n".join(lines), detail, measurements, item["source_ids"])
 
 
 def find_passages(spec, item):

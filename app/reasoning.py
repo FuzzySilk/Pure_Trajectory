@@ -116,7 +116,12 @@ in source_ids. Do not invent experimental results, external research, quotations
 Put ONLY the requested deliverable in markdown. Honor format, word limits, phrases and the approved
 outcome even when a planned step suggests extra text. For plain text, omit Markdown formatting.
 Use the source URLs from reviewed research notes when attributing web claims.
-Keep your title, comments, evidence explanation, counts, checks and limitations outside the deliverable.
+For analysis, cross-check claims against source data and recent_results measurements. For CSV,
+numeric_columns reports statistics for nonblank observed values. Missing observations limit claims
+about the full dataset. They do not erase the statistics of the valid subset. State the scope
+of a limitation precisely. Omit unsupported generalizations and unrequested recommendations.
+Keep relevant data and statistics in the analysis. Keep editorial notes, word counts and the
+results of format checks outside the deliverable.
 Use review_notes for caveats and questions. Keep review_notes short. A previous_attempt and failed_checks
 mean that your last draft failed a mechanical check. Correct it and return the replacement deliverable.""",
 }

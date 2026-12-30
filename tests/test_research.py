@@ -23,6 +23,7 @@ from app.research import public_url
 from app.runtime import Runtime
 from app.storage import Store
 from test_adaptive import NoAI, active, due, rt, run, spec
+from validate_research import verify_report, verify_review
 
 
 QUERY = "Python CSV library"
@@ -242,6 +243,33 @@ def test_pdf_page_provenance_and_rejections():
         convert(PDFInput(name="bad.pdf", encoded="QUJD"))
 
 
+def test_sample_validation_rejects_known_overclaim_and_inexact_mean():
+    report = "2 of 3 reported. C missing. Mean 3."
+    verify_report(report)
+    with pytest.raises(SystemExit, match="unavailable statistics"):
+        verify_report(report + " No further statistics can be derived until sensor C reports.")
+    for incorrect in ("30", "3.5"):
+        with pytest.raises(SystemExit, match="measured mean"):
+            verify_report(report.replace("Mean 3", "Mean " + incorrect))
+
+
+def test_csv_numeric_facts_are_scoped_and_bounded_for_model_context(rt):
+    csv = "id,a,b,c,d,e,f,g,h\nX,2,1,2,3,4,5,6,\nY,4,0,0,0,0,0,0,\nZ,,1,1,1,1,1,1,"
+    tid, source = active(rt, csv, "measurements.csv")
+    rt.engine.add_action(tid, spec("summarize_csv", input_id=source))
+    aid = rt.engine.snapshot(tid)["actions"][0]["id"]
+    saved = run(rt, tid, "execute", aid)
+    columns = saved["tool_receipts"][0]["body"]["measurements"]["numeric_columns"]
+    assert [c["name"] for c in columns] == list("abcdefg")
+    assert columns[0] == {"column": 2, "name":"a", "present":2, "empty":1, "min":2, "mean":3, "max":4}
+    context = rt.context(tid)["recent_results"][0]
+    assert context["input_id"] == source
+    assert context["measurements"]["numeric_columns"] == columns[:5]
+    assert context["measurements"]["omitted_numeric_columns"] == 2
+    old = {"body": {"measurements": {"rows": 2}}}
+    assert rt._recent_result(old) == old["body"]
+
+
 def test_csv_discrepancy_changes_followup_analysis_and_checks_same_plan_output(rt):
     tid, source = active(rt, "sensor,reading\nA,2\nB,4\nC,", "readings.csv")
     first = spec("summarize_csv", input_id=source).copy(update={"prediction":"All three sensors reported."})
@@ -274,6 +302,8 @@ def test_csv_discrepancy_changes_followup_analysis_and_checks_same_plan_output(r
         if purpose == "critic":
             return Critique(verdict="sound")
         assert purpose == "artifact" and context["selected_action"]["lessons_applied"]
+        facts = context["recent_results"][0]["measurements"]["numeric_columns"][0]
+        assert facts["present"] == 2 and facts["mean"] == 3 and facts["empty"] == 1
         return ArtifactOutput(title="Coverage report", markdown="2 of 3 reported. C missing. Mean 3.",
                               source_ids=[source])
 
@@ -286,6 +316,11 @@ def test_csv_discrepancy_changes_followup_analysis_and_checks_same_plan_output(r
     assert final["tool_receipts"][-1]["body"]["input_id"] == final["artifacts"][-2]["id"]
     assert final["tool_receipts"][-1]["body"]["verdict"] == "hit"
     assert final["actions"][-2]["status"] == "awaiting_evidence"
+    verify_review(final)
+    with pytest.raises(SystemExit, match="final review"):
+        verify_review(dict(final, evidence_reviews=final["evidence_reviews"][:-1]))
+    with pytest.raises(SystemExit, match="measured verdict"):
+        verify_review(dict(final, evaluations=final["evaluations"][:-1]))
 
 
 def test_unusable_future_and_out_of_scope_inputs_rejected(rt):

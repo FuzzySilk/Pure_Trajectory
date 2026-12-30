@@ -21,7 +21,7 @@ See [validation](VALIDATION.md) for the live trial, offline tests and limits of 
 
 | Goal | Implementation | How to verify |
 | --- | --- | --- |
-| Test another domain | A sensor CSV with one missing reading, a missed prediction and a revised report | Inspect the changed decision, actual report and independent text check in [validation](VALIDATION.md). |
+| Test another domain | Live sensor trial passed with a missed prediction, accepted lesson, revised analysis, linked text check and persisted review | Inspect the changed decision, actual report and independent text check in [validation](VALIDATION.md). |
 | Recover scheduled work | Separate search budget, durable reservations and explicit retry after an interrupted request | Simulate due reviews across a restart, exhaust the limit, restore the test database and resume. |
 | Review longer histories | Bounded selection of recent, older, relevant and pending evidence with visible coverage | Follow a 122-observation backlog until every ID appears in review and older relevant evidence remains available. |
 | Connect actions | Store a planned output reference and resolve its artifact at dispatch | Run an analysis and a check on that analysis in one pass. Reject invalid or out-of-scope references. |
@@ -30,10 +30,9 @@ See [validation](VALIDATION.md) for the live trial, offline tests and limits of 
 
 ## Next milestone · Validate sustained use
 
-1. Repeat the live sensor trial with the restricted evaluation schema. Confirm the proposed report, linked check, lesson attribution and successful final review before tagging this build.
-2. Run an actual multi-day trial across sleep, restart and a UTC budget rollover. Compare local request records with provider usage and document any gaps.
-3. Test research with conflicting original sources. Check attribution and how uncertainty affects the next action. Evaluate retrieval when the relevant information is on a late PDF page.
-4. Add a guided backup and restore workflow with an integrity check, a preview of the restored commitment and rollback on failure.
+1. Run an actual multi-day trial across sleep, restart and a UTC budget rollover. Compare local request records with provider usage and document any gaps.
+2. Test research with conflicting original sources. Check attribution and how uncertainty affects the next action. Evaluate retrieval when the relevant information is on a late PDF page.
+3. Add a guided backup and restore workflow with an integrity check, a preview of the restored commitment and rollback on failure.
 
 ## Later extensions
 

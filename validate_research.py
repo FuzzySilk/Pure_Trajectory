@@ -1,5 +1,6 @@
 """Optional live CSV adaptation trial. Uses a disposable store and synthetic data."""
 import argparse
+import re
 import tempfile
 from pathlib import Path
 
@@ -9,6 +10,36 @@ from app.models import ActionSpec, CreateTrajectory, ExecutionPolicy, Observatio
 from app.reasoning import Reasoner
 from app.runtime import Runtime
 from app.storage import Store
+
+
+def verify_report(text):
+    """Check the sample's measured facts and the known overclaim from the live trial."""
+    words = " ".join(text.casefold().replace("*", "").split())
+    if len(text.split()) > 60 or not all(term in words for term in ("2 of 3", "c missing", "mean 3")):
+        raise SystemExit("The report missed the required coverage, mean or length.")
+    if not re.search(r"\bmean 3(?:\.0+)?\b(?!\.\d)", words):
+        raise SystemExit("The reported mean disagrees with the measured mean.")
+    if re.search(r"\bno (?:further|other|additional) statistics (?:can|may|are)\b", words):
+        raise SystemExit("Review the claim about unavailable statistics for the valid subset.")
+
+
+def verify_review(result):
+    """Require a saved review of this run's check, with both original verdicts intact."""
+    run_id = result["runs"][-1]["id"]
+    receipts = [r for r in result["tool_receipts"] if r["run_id"] == run_id]
+    if [r["body"]["tool"] for r in receipts] != ["analyze_sources", "check_text"]:
+        raise SystemExit("The adaptive pass did not preserve both execution receipts.")
+    check = receipts[1]
+    reviewed = any(review["run_id"] == run_id and
+                   check["body"]["observation_id"] in review["body"]["observation_ids"]
+                   for review in result["evidence_reviews"])
+    if not reviewed:
+        raise SystemExit("The final review did not include the measured text check.")
+    expected = [(result["actions"][0]["id"], "miss"), (check["action_id"], "hit")]
+    if [(e["action_id"], e["verdict"]) for e in result["evaluations"]] != expected:
+        raise SystemExit("The original miss or measured verdict was lost or superseded.")
+    if result["actions"][1]["status"] != "awaiting_evidence" or result["assessments"]:
+        raise SystemExit("The analysis must still await the user's assessment.")
 
 
 def exercise(settings):
@@ -66,7 +97,8 @@ def exercise(settings):
                 engine.lesson_decision(tid, lesson["id"], "accepted" if lesson["id"] == accepted else "rejected")
             engine.configure_execution(tid, ExecutionPolicy(
                 tools=["analyze_sources", "check_text"], max_actions=2, review_with_ai=True))
-            result = run("adaptive")
+            run("adaptive")
+            result = Store(folder).snapshot(tid)
             tools = [a["spec"]["capability"] for a in result["actions"][1:]]
             if tools != ["analyze_sources", "check_text"] or len(result["artifacts"]) != 3:
                 raise SystemExit("The two requested steps were not performed in order. Tools proposed " + str(tools))
@@ -74,14 +106,15 @@ def exercise(settings):
             text = report["content"].casefold()
             print("Revised report", text.encode("ascii", "replace").decode(), flush=True)
             check = result["tool_receipts"][-1]["body"]
-            if (check["input_id"] != report["id"] or check["verdict"] != "hit" or len(text.split()) > 60
-                    or not all(term in text for term in ("2 of 3", "c missing", "mean 3"))):
+            if check["input_id"] != report["id"] or check["verdict"] != "hit":
                 raise SystemExit("Output or input link failed verification.")
+            verify_report(text)
             uses = result["actions"][1]["spec"]["lessons_applied"]
             if (accepted not in [u["lesson_id"] for u in uses] or result["status"] != "COMMITTED"
                     or result["definition"] != draft["definition"]):
                 raise SystemExit("Missing lesson attribution or changed commitment.")
-            print("PASS. The report applied the lesson and its independent check passed. Human review remains open.")
+            verify_review(result)
+            print("PASS. The linked check and final review persisted. The lesson was applied. Human review remains open.")
         finally:
             rt.shutdown()
 
