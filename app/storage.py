@@ -156,10 +156,13 @@ PRAGMA user_version=4;
 
 
 class Store:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, *, read_only=False):
         self.directory = Path(data_dir)
-        self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "trajectory.db"
+        self.read_only = read_only
+        if read_only:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -173,7 +176,11 @@ class Store:
 
     @contextmanager
     def connection(self, write=False):
-        conn = sqlite3.connect(str(self.path), timeout=15, isolation_level=None)
+        if write and self.read_only:
+            raise RuntimeError("Cannot write to a read-only store.")
+        # Read the current WAL too. An immutable connection could miss recent commits.
+        target = self.path.resolve().as_uri() + "?mode=ro" if self.read_only else str(self.path)
+        conn = sqlite3.connect(target, uri=self.read_only, timeout=15, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")

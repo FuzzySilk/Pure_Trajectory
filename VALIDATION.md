@@ -2,7 +2,7 @@
 
 ## Sustained Unattended Operation
 
-All 79 offline tests passed on Windows with Python 3.10 in both the development environment and a fresh virtual environment installed from the staged source tree. Dependency checks, Python compilation and all four browser script syntax checks passed. First startup in the clean environment had no credentials or trajectories. The development environment reported a Starlette pending deprecation warning for its multipart import.
+All 82 offline tests passed on Windows with Python 3.10 in a fresh virtual environment installed from the staged source tree, including three regression tests added during trial setup. Dependency checks, Python compilation and all four browser script syntax checks passed. First startup in the clean environment had no credentials or trajectories. The development environment reported a Starlette pending deprecation warning for its multipart import.
 
 The local upgrade started from an idle 0.3 installation. The schema 3 backup passed its integrity check. The upgraded server reported 0.4.0, an advancing heartbeat, schema 4, a clean integrity check and no foreign key violations.
 
@@ -24,9 +24,13 @@ In a disposable browser workspace the live scheduler combined 11 missed interval
 
 Offline tests exercise fresh-directory recovery, an interrupted restore after row replacement, trigger preservation, a damaged copy, a stale preview, a mismatched owner and browser token rotation. Restoring the same earlier queue twice also checks that paid action IDs stay out of automatic dispatch and that request totals survive.
 
-### Remaining field evidence
+### Field trial in progress
 
-Two starts of the offline runner in separate processes recorded exactly one due check, one unique hit and no provider requests. A real multi-day run through sleep and wake, a comparison against both provider dashboards and a separate-machine recovery still require the [field trial](ROADMAP.md#field-trial). No live user trajectory was restored or used as a test.
+The first hourly check recorded one successful local action and no provider calls. The trial uses a separate database and a controlled gap between worker processes. This tests downtime across UTC midnight without forcing the host computer to sleep. Record real sleep and wake only if independently observed. The [field protocol](ROADMAP.md#field-trial) tracks the remaining evidence.
+
+During setup, a status read changed the SQLite file header and fixture marker because it ran the normal store initialization. The reporting path now opens the database read-only and reads committed changes from the write-ahead log. An accelerated, isolated regression test exercises the scheduler thread for 64 actions, including a gap of two missed intervals. This test is separate from the real-time field run.
+
+A second installation on the same Windows computer used a clean source archive, fresh environment and no credentials. It restored a verified backup of the synthetic trial with one successful receipt and the original tool grants. A due check stayed idle through a scheduler poll while paused. After resume, exactly one new local action ran. The second installation retained two distinct successful receipts, made zero provider requests and left the original trial unchanged. Physical machine migration and provider dashboard comparisons remain unverified.
 
 ## 0.3.0 · Historical verification
 

@@ -2,7 +2,7 @@
 import argparse
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.engine import Engine
@@ -22,15 +22,16 @@ class LocalOnly:
         raise RuntimeError("Provider access is disabled for this trial.")
 
 
-def prepare(directory):
+def prepare(directory, *, read_only=False):
     if (directory / "trajectory.db").exists() and not (directory / ".offline-trial").is_file():
         raise RuntimeError("This directory already contains an unrelated database.")
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / ".offline-trial").touch()
-    store = Store(directory)
+    if not read_only:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / ".offline-trial").touch()
+    store = Store(directory, read_only=read_only)
     engine = Engine(store)
     rows = store.list()
-    if not rows:
+    if not rows and not read_only:
         draft = engine.create(CreateTrajectory(request=GOAL, sources=[
             SourceInput(name="fixture.txt", content="Check this unchanged text.")]))
         tid = draft["id"]
@@ -56,6 +57,35 @@ def prepare(directory):
     return Runtime(engine, LocalOnly()), tid
 
 
+def verify_slots(state):
+    """Check each recorded slot against the original hourly cadence and its own receipt."""
+    checks = state["schedule_checks"]
+    if not checks:
+        return
+    due = datetime.fromisoformat(checks[0]["due_at"])
+    hour = timedelta(hours=1)
+    runs = {r["id"]: r for r in state["runs"]}
+    receipts = {r["run_id"]: r for r in state["tool_receipts"]}
+    if len(checks) != len(runs) or len({c["run_id"] for c in checks}) != len(checks):
+        raise RuntimeError("A scheduled check is missing its unique run.")
+    for index, check in enumerate(checks):
+        stamp = datetime.fromisoformat(check["created_at"])
+        skipped = (stamp - due) // hour
+        if skipped < 0 or skipped != check["missed"] or due != datetime.fromisoformat(check["due_at"]):
+            raise RuntimeError("Unexpected hourly cadence or missed interval count.")
+        due += (skipped + 1) * hour
+        run = runs.get(check["run_id"])
+        if not run or run["kind"] != "scheduled":
+            raise RuntimeError("A check does not link to a scheduled run.")
+        if run["status"] == "running" and index == len(checks) - 1 and state["activity"] == "running":
+            continue
+        receipt = receipts.get(run["id"])
+        if run["status"] != "succeeded" or not receipt or receipt["body"]["tool"] != "check_text":
+            raise RuntimeError("A scheduled run failed or lacks its own local receipt.")
+    if due != datetime.fromisoformat(state["next_review"]):
+        raise RuntimeError("Next check drifted from the original hourly schedule.")
+
+
 def report(state):
     checks = state["schedule_checks"]
     stamps = [datetime.fromisoformat(c["created_at"]) for c in checks]
@@ -65,6 +95,7 @@ def report(state):
         "first_check": checks[0]["created_at"] if checks else None,
         "last_check": checks[-1]["created_at"] if checks else None,
         "utc_days": len({t.date() for t in stamps}),
+        "elapsed_seconds": int((stamps[-1] - stamps[0]).total_seconds()) if stamps else 0,
         "longest_gap_minutes": round(max(((b-a).total_seconds()/60 for a,b in zip(stamps, stamps[1:])), default=0), 1),
         "missed_intervals": sum(c["missed"] for c in checks),
         "checks": len(checks), "receipts": len(receipts),
@@ -78,25 +109,32 @@ def report(state):
 def exercise(directory, mode):
     if mode == "report" and not (directory / "trajectory.db").is_file():
         raise RuntimeError("Start the offline trial with --once or --watch first.")
-    worker, tid = prepare(directory)
+    worker, tid = prepare(directory, read_only=mode == "report")
     try:
         if len(worker.store.snapshot(tid)["tool_receipts"]) == COUNT:
             mode = "report"
         if mode != "report":
             with worker.store.connection(write=True) as conn:
                 worker.store.event(conn, tid, "trial_started", "Offline trial process started.")
+        if mode == "watch":
+            worker.start()
+        elif mode == "once":
+            worker.tick()
         previous = None
         while True:
-            if mode != "report":
-                worker.tick()
             state = worker.store.snapshot(tid)
+            if mode == "watch" and (not worker.scheduler.is_alive() or worker.last_error):
+                raise RuntimeError("The scheduler stopped or reported a failed poll.")
             if state["activity"] == "running" and mode != "report":
                 time.sleep(0.2)
+                if mode == "once":
+                    worker.recover_expired()
                 continue
             summary = report(state)
             if summary != previous:
                 print(json.dumps(summary, indent=2), flush=True)
                 previous = summary
+            verify_slots(state)
             if summary["provider_calls"] or not summary["hits"] == summary["unique_actions"] == summary["receipts"] or (
                     state["activity"] != "running" and summary["checks"] != summary["receipts"]):
                 raise RuntimeError("Trial discrepancy. Inspect the isolated database before continuing.")

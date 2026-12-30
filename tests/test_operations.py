@@ -11,7 +11,7 @@ import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from validate_sustained import exercise
+from validate_sustained import exercise, verify_slots
 from app.backup import Backups
 from app.engine import Engine, EngineError
 from app.main import create_app
@@ -37,6 +37,101 @@ def test_offline_trial_resumes_without_a_second_early_action(tmp_path):
     Store(other)
     with pytest.raises(RuntimeError, match="unrelated"):
         exercise(other, "once")
+
+
+def test_trial_report_preserves_files_and_reads_live_wal(tmp_path):
+    path = tmp_path / "trial"
+    exercise(path, "once")
+    db = path / "trajectory.db"
+    marker = path / ".offline-trial"
+    writer = Store(path)
+    tid = writer.list()[0]["id"]
+    with writer.connection() as live:
+        # Deliberately keep the latest event in the WAL until after reporting.
+        live.execute("PRAGMA wal_autocheckpoint=0")
+        writer.event(live, tid, "trial_started", "Test restart.")
+        before = db.read_bytes(), db.stat().st_mtime_ns, marker.stat().st_mtime_ns
+        assert exercise(path, "report")["starts"] == 2
+        assert before == (db.read_bytes(), db.stat().st_mtime_ns, marker.stat().st_mtime_ns)
+    reader = Store(path, read_only=True)
+    with reader.connection() as conn, pytest.raises(sqlite3.OperationalError):
+        conn.execute("PRAGMA user_version=4")
+    with pytest.raises(RuntimeError, match="read-only"), reader.connection(write=True):
+        pass
+
+
+def test_trial_detects_cadence_and_receipt_mismatch(tmp_path):
+    path = tmp_path / "trial"
+    exercise(path, "once")
+    store = Store(path)
+    tid = store.list()[0]["id"]
+    snapshot = store.snapshot(tid)
+    verify_slots(snapshot)
+    snapshot["schedule_checks"][0]["missed"] += 1
+    with pytest.raises(RuntimeError, match="cadence"):
+        verify_slots(snapshot)
+    snapshot = store.snapshot(tid)
+    snapshot["tool_receipts"][0]["run_id"] = "different-run"
+    with pytest.raises(RuntimeError, match="receipt"):
+        verify_slots(snapshot)
+    snapshot = store.snapshot(tid)
+    snapshot["next_review"] = snapshot["schedule_checks"][0]["created_at"]
+    with pytest.raises(RuntimeError, match="drifted"):
+        verify_slots(snapshot)
+
+
+def test_watch_checks_all_slots_after_real_scheduler_start(tmp_path, monkeypatch):
+    # Exercise the same scheduler thread with an accelerated poll and a controlled
+    # clock in a temporary directory. The multi-day fixture is separate.
+    from datetime import datetime, timedelta, timezone
+    import threading
+    import time
+    import validate_sustained as trial
+
+    clock = [datetime(2026, 1, 1, 21, 0, tzinfo=timezone.utc)]
+    stamp = lambda: clock[0].isoformat(timespec="microseconds")
+    for module in ("storage", "runtime", "engine"):
+        monkeypatch.setattr("app." + module + ".now", stamp)
+    monkeypatch.setattr(trial, "now", stamp)
+    path = tmp_path / "isolated"
+    exercise(path, "once")
+    started = threading.Event()
+    previous = Runtime.start
+
+    def accelerated(worker):
+        # Advance the next slot only when the previous receipt is committed.
+        def wait_for_slot(seconds):
+            if worker.stop.is_set():
+                return True
+            with worker.store.connection() as conn:
+                conn.execute("BEGIN")
+                count = conn.execute("SELECT count(*) FROM tool_receipts").fetchone()[0]
+                running = conn.execute("SELECT 1 FROM runs WHERE status='running'").fetchone()
+            if count >= trial.COUNT or running:
+                time.sleep(0.005)
+                return worker.stop.is_set()
+            clock[0] = datetime(2026, 1, 1, 21, 2, tzinfo=timezone.utc) + timedelta(hours=count + 2)
+            return worker.stop.is_set()
+        monkeypatch.setattr(worker.stop, "wait", wait_for_slot)
+        previous(worker)
+        started.set()
+
+    class Poll:
+        def __init__(self):
+            self.deadline = time.monotonic() + 45
+
+        def sleep(self, seconds):
+            assert time.monotonic() < self.deadline
+            time.sleep(0.02)
+
+    monkeypatch.setattr(Runtime, "start", accelerated)
+    monkeypatch.setattr(trial, "time", Poll())
+    result = exercise(path, "watch")
+    assert started.is_set() and result["missed_intervals"] == 2
+    assert result["elapsed_seconds"] == 65 * 3600 + 120
+    assert result["checks"] == result["unique_actions"] == result["hits"] == 64
+    assert not result["provider_calls"] and result["starts"] == 2
+    assert exercise(path, "report") == result
 
 
 def local(rt):
