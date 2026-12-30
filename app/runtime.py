@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 
 from .capabilities import REGISTRY, Result, Tool, catalog, check_rules
 from .engine import EngineError
-from .research import Research, brave_search
-from .reasoning import ModelError
-from .evidence import pending_ids, select_evidence
+from .research import Research, brave_search, DailySearchLimit
+from .reasoning import ModelError, DailyModelLimit
+from .operations import advance, midnight
+from .evidence import pending_ids, select_evidence, select_sources, conflict_context
 from .models import Definition, Plan, Critique, Evaluation, ArtifactOutput, ActionSpec, ExecutionPolicy
 from .storage import encode, now, uid
 
@@ -24,6 +25,7 @@ class Runtime:
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="trajectory")
         self.stop = threading.Event()
         self.scheduler = None
+        self.last_tick = self.last_error = None
 
     def start(self):
         self.recover_expired()
@@ -40,10 +42,11 @@ class Runtime:
         with self.store.connection(write=True) as conn:
             rows = conn.execute("SELECT * FROM runs WHERE status='running' AND lease_until<?", (now(),)).fetchall()
             for run in rows:
-                conn.execute("UPDATE runs SET status='interrupted',detail='Worker lease expired; safe to retry local work.',finished_at=? WHERE id=?", (now(), run["id"]))
-                self.engine.recover_actions(conn, run["trajectory_id"])
+                conn.execute("UPDATE runs SET status='interrupted',detail='Worker lease expired. Review interrupted requests before resuming.',finished_at=? WHERE id=?", (now(), run["id"]))
+                self.engine.recover_actions(conn, run["trajectory_id"], run["id"])
                 conn.execute("UPDATE trajectories SET activity='blocked' WHERE id=? AND status='COMMITTED' AND activity!='paused'", (run["trajectory_id"],))
-                self.store.event(conn, run["trajectory_id"], "recovered", "A worker was interrupted. Resume local work and review any interrupted searches before retrying.")
+                conn.execute("UPDATE trajectories SET activity='preparing' WHERE id=? AND status='DRAFT'", (run["trajectory_id"],))
+                self.store.event(conn, run["trajectory_id"], "recovered", "A worker was interrupted. Resume local work and review any interrupted provider requests before retrying.")
 
     def begin(self, tid, kind, action_id=None):
         self.recover_expired()
@@ -73,17 +76,31 @@ class Runtime:
                 raise EngineError("Resume the trajectory before running work.")
             if conn.execute("SELECT 1 FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
                 raise EngineError("A run is already in progress for this trajectory.")
-            run = {"id": uid("run"), "trajectory_id": tid, "version": row["version"], "generation": row["generation"], "kind": kind, "created_at": now()}
-            expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
-            conn.execute("INSERT INTO runs(id,trajectory_id,version,generation,kind,status,lease_until,created_at) VALUES(?,?,?,?,?,'running',?,?)", (run["id"], tid, row["version"], row["generation"], kind, expires, now()))
-            conn.execute("UPDATE trajectories SET activity='running',updated_at=? WHERE id=?", (now(), tid))
-            self.store.event(conn, tid, "run_started", "Started " + kind.replace("_", " ") + ".")
-            return run
+            return self._create_run(conn, row, kind)
+
+    def _create_run(self, conn, row, kind):
+        tid = row["id"]
+        run = {"id": uid("run"), "trajectory_id": tid, "version": row["version"], "generation": row["generation"], "kind": kind, "created_at": now()}
+        expires = (datetime.fromisoformat(run["created_at"]) + timedelta(minutes=15)).isoformat()
+        conn.execute("INSERT INTO runs(id,trajectory_id,version,generation,kind,status,lease_until,created_at) VALUES(?,?,?,?,?,'running',?,?)", (run["id"], tid, row["version"], row["generation"], kind, expires, now()))
+        conn.execute("UPDATE trajectories SET activity='running',updated_at=? WHERE id=?", (now(), tid))
+        self.store.event(conn, tid, "run_started", "Started " + kind.replace("_", " ") + ".")
+        return run
 
     def submit(self, tid, kind, action_id=None):
         run = self.begin(tid, kind, action_id)
-        self.pool.submit(self.perform, run, action_id)
+        self._dispatch(run, action_id)
         return run
+
+    def _dispatch(self, run, aid=None):
+        try:
+            self.pool.submit(self.perform, run, aid)
+        except RuntimeError:
+            with self.store.connection(write=True) as conn:
+                self.guard(conn, run)
+                self._finish(conn, run, "Worker unavailable. Resume to retry.", "blocked")
+                conn.execute("UPDATE runs SET status='interrupted' WHERE id=?", (run["id"],))
+            raise EngineError("Could not start the worker. The commitment is preserved.")
 
     def guard(self, conn, run):
         row = self.engine.require(conn, run["trajectory_id"])
@@ -111,7 +128,7 @@ class Runtime:
         return dict(body, measurements=dict(measures, numeric_columns=columns[:5],
                                             omitted_numeric_columns=len(columns) - 5))
 
-    def context(self, tid):
+    def context(self, tid, focus=""):
         snapshot = self.engine.snapshot(tid)
         # Explicit bounded excerpts. Original sources remain intact in storage and export.
         observations, pending = select_evidence(snapshot)
@@ -121,15 +138,11 @@ class Runtime:
         if len(actions) > 40:
             linked = [a for a in actions[:-20] if a["id"] in seen_actions]
             actions = linked[-20:] + actions[-20:]
-        allowance = 65000
-        sources = []
-        for source in snapshot["sources"]:
-            excerpt = source["content"][:min(16000, allowance)]
-            allowance -= len(excerpt)
-            sources.append({"id": source["id"], "name": source["name"], "content": excerpt,
-                            "excerpted": len(excerpt) < len(source["content"]), "original_characters": len(source["content"])})
+        sources = select_sources(snapshot, focus)
         return {
             "trajectory_id": tid, "original_request": snapshot["original_request"],
+            "source_conflicts": conflict_context(snapshot),
+            "conflict_version": len(snapshot["evidence_conflicts"]) + len(snapshot["resolutions"]),
             "tools": [tool for tool in catalog() if tool["mode"] != "web" or self.research.available], "execution_policy": snapshot["execution_policy"],
             "artifacts": [dict(a, content=a["content"][:6000], excerpted=len(a["content"]) > 6000)
                           for a in snapshot["artifacts"][-4:]],
@@ -159,7 +172,7 @@ class Runtime:
                 self._cycle(run)
             elif run["kind"] == "evaluate":
                 if self._evaluate(run):
-                    self.finish(run, "Evidence evaluated. Review proposed lessons before applying them.")
+                    self.finish(run, "Evidence evaluated. Review any source conflicts and proposed lessons.")
                 else:
                     self.finish(run, "Record observations or measurements to evaluate this trajectory.")
             elif run["kind"] == "execute":
@@ -175,7 +188,10 @@ class Runtime:
             message = str(exc) if isinstance(exc, (EngineError, ModelError)) else "The run stopped unexpectedly (%s). No completion was declared." % type(exc).__name__
             with self.store.connection(write=True) as conn:
                 try:
-                    self.guard(conn, run)
+                    row = self.guard(conn, run)
+                    if run["kind"] == "scheduled" and isinstance(exc, (DailyModelLimit, DailySearchLimit)):
+                        self._defer_budget(conn, row, run, message)
+                        return
                     conn.execute("UPDATE runs SET status='failed',detail=?,finished_at=? WHERE id=?", (message, now(), run["id"]))
                     conn.execute("UPDATE trajectories SET activity='blocked',updated_at=? WHERE id=?", (now(), run["trajectory_id"]))
                     conn.execute("UPDATE actions SET status='failed' WHERE trajectory_id=? AND status='running'", (run["trajectory_id"],))
@@ -185,6 +201,17 @@ class Runtime:
                     conn.execute("UPDATE runs SET status='stale',detail=?,finished_at=? WHERE id=? AND status='running' AND lease_until>=?",
                                  ("Result discarded because ownership or definition changed.", now(), run["id"], now()))
             self.recover_expired()
+
+    def _defer_budget(self, conn, row, run, message):
+        stamp = now()
+        due = max(row["next_review"], midnight(stamp))
+        detail = message + " Scheduled work will be checked again at " + due + "."
+        conn.execute("UPDATE runs SET status='deferred',detail=?,finished_at=? WHERE id=?",
+                     (detail, stamp, run["id"]))
+        conn.execute("UPDATE trajectories SET activity='waiting_for_budget',next_review=?,updated_at=? WHERE id=?",
+                     (due, stamp, row["id"]))
+        self.engine.recover_actions(conn, row["id"], run["id"])
+        self.store.event(conn, row["id"], "budget_deferred", detail)
 
     def finish(self, run, detail, activity="ready"):
         with self.store.connection(write=True) as conn:
@@ -213,6 +240,8 @@ class Runtime:
         snapshot = self.engine.snapshot(tid)
         if self._unevaluated(snapshot):
             return self.finish(run, "More evidence remains for the next review.", "waiting_for_evidence")
+        if self._pending_conflict(snapshot):
+            return self.finish(run, "Resolve conflicting sources before replanning.", "waiting_for_user")
         if any(item["status"] in OPEN for item in snapshot["actions"]):
             self.finish(run, "Current work is still open. Continue its actions or record results before planning another cycle.", "waiting_for_evidence")
             return
@@ -244,6 +273,7 @@ class Runtime:
             # A human may add a plan while reasoning happens. Never duplicate it.
             if conn.execute("SELECT 1 FROM actions WHERE trajectory_id=? AND status IN ('queued','running','awaiting_evidence','failed')", (tid,)).fetchone():
                 raise EngineError("New work was added while planning. The AI plan was not applied.")
+            self.engine.check_conflicts(conn, tid)
             self.engine.store_plan(conn, row, plan)
             self.store.event(conn, tid, "critique", "Plan reviewed: " + ("; ".join(critique.concerns) or "No material concerns remain."))
             conn.execute("UPDATE trajectories SET activity='running' WHERE id=?", (tid,))
@@ -252,10 +282,20 @@ class Runtime:
     def _unevaluated(snapshot):
         # Receipt-only drafts wait for human feedback. General observations and
         # deterministic measurements both count, including already judged misses.
-        return bool(pending_ids(snapshot))
+        if pending_ids(snapshot):
+            return True
+        # Two documents can disagree before any human observation is made.
+        if len(snapshot["sources"]) < 2:
+            return False
+        last = snapshot["evidence_reviews"][-1] if snapshot["evidence_reviews"] else None
+        return not last or {s["id"] for s in snapshot["sources"]} != set(last["body"].get("source_ids", []))
 
     @staticmethod
     def _context_is_current(conn, tid, context):
+        count = sum(conn.execute(f"SELECT count(*) FROM {table} WHERE trajectory_id=?", (tid,)).fetchone()[0]
+                    for table in ("evidence_conflicts", "resolutions"))
+        if count != context["conflict_version"]:
+            raise EngineError("A source decision changed. Review the latest evidence and retry.")
         decisions = conn.execute("SELECT COUNT(*) FROM lesson_decisions WHERE trajectory_id=?", (tid,)).fetchone()[0]
         if decisions != context["decision_count"]:
             raise EngineError("Lesson decisions changed during the run. Retry with the latest decisions.")
@@ -268,7 +308,7 @@ class Runtime:
     def _evaluate(self, run):
         tid = run["trajectory_id"]
         context = self.context(tid)
-        if not any(item["origin"] in ("human", "measurement") for item in context["observations"]):
+        if len(context["sources"]) < 2 and not any(item["origin"] in ("human", "measurement") for item in context["observations"]):
             return
         result = self.reasoner.generate(Evaluation, "evaluate", context, run)
         evidence = {item["id"]: item for item in context["observations"]}
@@ -293,6 +333,11 @@ class Runtime:
         with self.store.connection(write=True) as conn:
             self.guard(conn, run)
             self._context_is_current(conn, tid, context)
+            visible = {s["id"] for s in context["sources"] if s["content"]}
+            for conflict in result.conflicts:
+                if not {conflict.source_a, conflict.source_b} <= visible:
+                    raise EngineError("A conflict must cite two supplied sources.", 422)
+                self.engine.flag_conflict(conn, tid, conflict, "model")
             for verdict in result.verdicts:
                 if conn.execute("SELECT 1 FROM evaluations WHERE trajectory_id=? AND action_id=? AND created_at>?", (tid, verdict.action_id, run["created_at"])).fetchone():
                     raise EngineError("An action was evaluated while AI was reasoning. Its newer evaluation was preserved.")
@@ -304,7 +349,7 @@ class Runtime:
             if result.state_assessment:
                 conn.execute("INSERT INTO state_assessments VALUES(?,?,?,?)", (uid("state"), tid, result.state_assessment.json(), now()))
             conn.execute("INSERT INTO evidence_reviews VALUES(?,?,?,?,?)", (
-                uid("review"), tid, run["id"], encode({"observation_ids": list(evidence), "summary": result.summary}), now()))
+                uid("review"), tid, run["id"], encode({"observation_ids": list(evidence), "source_ids": sorted(visible), "summary": result.summary}), now()))
             self.store.event(conn, tid, "evaluated", result.summary)
         return True
 
@@ -318,6 +363,7 @@ class Runtime:
             if tool.mode == "human" or action["status"] not in (("queued",) if automatic else ("queued", "failed")):
                 raise EngineError("This program action is not ready.")
             if automatic:
+                self.engine.check_conflicts(conn, tid)
                 if conn.execute("""SELECT 1 FROM lessons l LEFT JOIN lesson_decisions d ON d.lesson_id=l.id
                                    WHERE l.trajectory_id=? AND d.id IS NULL""", (tid,)).fetchone():
                     raise EngineError("Review the newly proposed lesson before continuing.")
@@ -338,8 +384,9 @@ class Runtime:
             return self._web_search(run, aid, spec, automatic)
         context, notes, attempts = None, None, []
         if tool.mode == "model":
-            context = self.context(tid)
+            context = self.context(tid, spec.title + " " + spec.detail)
             policy = ExecutionPolicy.parse_obj(context["execution_policy"])
+            run = dict(run, action_id=aid)
             inputs = dict(context, selected_action=spec.dict())
             checks = spec.capability == Tool.DRAFT and (policy.max_words or policy.required_phrases)
             output = self.reasoner.generate(ArtifactOutput, "artifact", inputs, run)
@@ -372,6 +419,8 @@ class Runtime:
             self.guard(conn, run)
             if context:
                 self._context_is_current(conn, tid, context)
+            if automatic:
+                self.engine.check_conflicts(conn, tid)
             self.engine.check_dependencies(conn, tid, spec)
             artifact_id, oid, stamp = uid("artifact"), uid("obs"), now()
             conn.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
@@ -447,12 +496,18 @@ class Runtime:
     def _pending_lesson(snapshot):
         return any(lesson["status"] == "proposed" for lesson in snapshot["lessons"])
 
+    @staticmethod
+    def _pending_conflict(snapshot):
+        return len(snapshot["evidence_conflicts"]) > len(snapshot["resolutions"])
+
     def _adaptive(self, run):
         tid = run["trajectory_id"]
         snapshot = self.engine.snapshot(tid)
         policy = ExecutionPolicy.parse_obj(snapshot["execution_policy"])
         dispatch = run["kind"] == "adaptive" or policy.scheduled
         review = self.reasoner.available and policy.review_with_ai
+        if self._pending_conflict(snapshot):
+            return self.finish(run, "Resolve conflicting sources before continuing.", "waiting_for_user")
         if self._ready_for_completion(snapshot):
             return self.finish(run, "All conditions have evidence. Verify completion to release the engine.")
         if self._pending_lesson(snapshot):
@@ -460,6 +515,8 @@ class Runtime:
         if review and self._unevaluated(snapshot):
             self._evaluate(run)
             snapshot = self.engine.snapshot(tid)
+        if self._pending_conflict(snapshot):
+            return self.finish(run, "Resolve conflicting sources before continuing.", "waiting_for_user")
         if self._pending_lesson(snapshot):
             return self.finish(run, "Review proposed lessons before continuing.", "waiting_for_user")
         if review and self._unevaluated(snapshot):
@@ -486,6 +543,8 @@ class Runtime:
             if calls < 8:
                 self._evaluate(run)
                 snapshot = self.engine.snapshot(tid)
+        if self._pending_conflict(snapshot):
+            return self.finish(run, "Resolve conflicting sources before continuing.", "waiting_for_user")
         if self._pending_lesson(snapshot):
             message = "Review proposed lessons before continuing."
         elif not count and not review and not any(a["status"] in OPEN for a in snapshot["actions"]):
@@ -499,21 +558,14 @@ class Runtime:
         self.finish(run, f"Ran {count} permitted action" + ("." if count == 1 else "s.") + " " + message,
                     "waiting_for_user" if self._pending_lesson(snapshot) else "ready")
 
-    def tick(self):
-        self.research.prune()
-        self.recover_expired()
-        with self.store.connection(write=True) as conn:
-            row = conn.execute("""SELECT * FROM trajectories WHERE status='COMMITTED' AND schedule_minutes>0
-                               AND next_review<=? AND activity NOT IN ('paused','blocked','running')""", (now(),)).fetchone()
-            if row is None:
-                return
-            tid = row["id"]
-            due = (datetime.now(timezone.utc) + timedelta(minutes=row["schedule_minutes"])).isoformat()
-            conn.execute("UPDATE trajectories SET next_review=? WHERE id=?", (due, tid))
-        snapshot = self.engine.snapshot(tid)
+    def _review_decision(self, snapshot):
         policy = ExecutionPolicy.parse_obj(snapshot["execution_policy"])
-        if self._ready_for_completion(snapshot) or self._pending_lesson(snapshot):
-            return
+        if self._pending_conflict(snapshot):
+            return "Resolve conflicting sources"
+        if self._ready_for_completion(snapshot):
+            return "Waiting for completion review"
+        if self._pending_lesson(snapshot):
+            return "Waiting for lesson review"
         open_work = any(item["status"] in OPEN for item in snapshot["actions"])
         # An all-local plan can finish entirely in one pass. Require new human input
         # before scheduling another plan, or the model could keep checking the same file.
@@ -525,7 +577,40 @@ class Runtime:
         review = self.reasoner.available and policy.review_with_ai
         ready = policy.scheduled and self._eligible(snapshot, policy)
         if ready or (review and (self._unevaluated(snapshot) or (not open_work and changed))):
-            self.submit(tid, "scheduled")
+            return "Run scheduled pass"
+        if policy.review_with_ai and not self.reasoner.available:
+            return "AI connection unavailable"
+        if any(a["status"] == "failed" for a in snapshot["actions"]):
+            return "Failed action needs a manual retry"
+        if open_work:
+            return "No eligible step. Check permissions, dependencies or outcomes."
+        return "No new work"
+
+    def tick(self):
+        self.research.prune()
+        self.recover_expired()
+        stamp = now()
+        self.last_tick = stamp
+        self.last_error = None
+        with self.store.connection(write=True) as conn:
+            row = conn.execute("""SELECT * FROM trajectories WHERE status='COMMITTED' AND schedule_minutes>0
+                               AND next_review<=? AND activity NOT IN ('paused','blocked','running')
+                               AND NOT EXISTS (SELECT 1 FROM runs WHERE trajectory_id=trajectories.id
+                                               AND status='running')""", (stamp,)).fetchone()
+            if row is None:
+                return
+            tid = row["id"]
+            due, missed = advance(row["next_review"], row["schedule_minutes"], stamp)
+            snapshot = self.store.snapshot(tid, transaction=conn)
+            decision = self._review_decision(snapshot)
+            run = self._create_run(conn, row, "scheduled") if decision == "Run scheduled pass" else None
+            conn.execute("""UPDATE trajectories SET next_review=?,updated_at=?,
+                         activity=CASE WHEN activity='waiting_for_budget' THEN 'ready' ELSE activity END
+                         WHERE id=?""", (due, stamp, tid))
+            conn.execute("""INSERT INTO schedule_checks(trajectory_id,due_at,created_at,missed,decision,run_id)
+                         VALUES(?,?,?,?,?,?)""", (tid,row["next_review"],stamp,missed,decision,run["id"] if run else None))
+        if run:
+            self._dispatch(run)
 
     def _scheduler(self):
         while not self.stop.wait(15):
@@ -533,4 +618,5 @@ class Runtime:
                 self.tick()
             except Exception as exc:
                 # Avoid logging provider bodies, source contents or secrets.
+                self.last_error = type(exc).__name__
                 log.error("Scheduled review failed (%s). The commitment is preserved.", type(exc).__name__)

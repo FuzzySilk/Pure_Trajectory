@@ -1,6 +1,6 @@
-# Pure Trajectory — Research & Evidence architecture
+# Pure Trajectory — Sustained Unattended Operation architecture
 
-**Implemented version 0.3.0** · [Operating guide](README.md) · [Development plan](ROADMAP.md) · [Validation record](VALIDATION.md)
+**Implemented version 0.4.0** · [Operating guide](README.md) · [Development plan](ROADMAP.md) · [Validation record](VALIDATION.md)
 
 ## How the engine runs today
 
@@ -15,10 +15,10 @@ flowchart TD
     E -->|Individual action| F[Record prediction and choose one step]
     E -->|Run a pass or scheduled review| G[Read current permissions and evidence]
     G --> H{New evidence and AI review enabled?}
-    H -->|Yes| I[Evaluate observations and update current state]
-    H -->|No| J{Pending lesson?}
+    H -->|Yes| I[Compare sources and evaluate observations]
+    H -->|No| J{Open conflict or lesson?}
     I --> J
-    J -->|Yes| K[Wait for user to accept or reject]
+    J -->|Yes| K[Wait for a human decision]
     K --> E
     J -->|No| L{Open work?}
     L -->|No and planning enabled| M[Propose plan and critique it]
@@ -51,7 +51,44 @@ flowchart TD
     X --> A
 ```
 
-Pause keeps the commitment. It increments the generation, invalidates running workers and returns interrupted local work to the queue. A reserved search can only be retried manually. A worker checks the run, lease, generation and definition before it stores a result. A cancelled request may still incur provider charges. Closure clears tool permissions and the schedule. A new goal starts with its own records.
+Pause keeps the commitment. It increments the generation, invalidates running workers and returns interrupted local work to the queue. A reserved search or model action requires a manual retry. A worker checks the run, lease, generation and definition before it stores a result. A cancelled request may still incur provider charges. Closure clears tool permissions and the schedule. A new goal starts with its own records.
+
+### How sustained operation works
+
+```mermaid
+flowchart TD
+    T[Server polls every 15 seconds] --> L[Recover expired leases and check ownership]
+    L --> D{Eligible review due?}
+    D -->|No| T
+    D -->|Yes| Q[Combine overdue intervals into one check]
+    Q --> C{Work ready and permitted?}
+    C -->|No| I[Record reason and next due time]
+    I --> T
+    C -->|Yes| R[Save check, next due time and one leased run together]
+    R --> V[Review evidence when enabled]
+    V --> H{Conflict or proposed lesson?}
+    H -->|Yes| U[Wait for a human decision]
+    U --> T
+    H -->|No| A[Plan if needed and recheck tool authority]
+    A --> B{Can the next step start?}
+    B -->|Daily allowance unavailable| W[Defer until reset or later cadence]
+    B -->|Local tool| E[Execute one step]
+    B -->|Provider call| P[Reserve request before sending]
+    P --> E
+    E -->|Success| S[Commit result with a unique action receipt]
+    E -->|Uncertain paid result| X[Hold for manual review]
+    S --> T
+    W --> T
+    X --> T
+```
+
+The Python process owns the timer. Sleep suspends it. Closing a tab leaves it running. The Windows stop command pauses the commitment before shutdown. An unplanned restart recovers due work on startup or after the worker lease expires. A blocked or paused trajectory keeps its exclusive lock.
+
+**One decision per slot.** `Runtime.tick` uses SQLite `BEGIN IMMEDIATE` to inspect the committed goal, snapshot its evidence and permissions, advance the schedule, and append a decision to `schedule_checks`. A runnable decision inserts the linked run in the same transaction. Dispatch happens after commit. Competing pollers cannot claim the same interval. The next slot is the first original interval strictly after the check. Long gaps produce a count of earlier missed slots and a single opportunity to work. Idle checks spend no requests. The process exposes its heartbeat and last scheduler error alongside the last 12 checks for the owner through `GET /api/operations`.
+
+**Reserve before dispatch.** Both adapters count reservations by workspace, provider and UTC day inside a write transaction. A model action links its call to its exact action through `model_dispatches`. A scheduled plan needs room for two calls. Each actual call separately rechecks limits and ownership. If a fresh step cannot start, the run becomes `deferred` and the next check is the later of the next cadence and midnight UTC. This can shift the schedule after a budget hold. An impossible planning limit, failed provider response or exhausted allowance during a paid revision blocks for review. An interrupted paid action requires an explicit retry. Local actions can return to the queue. No delivery guarantee is assumed after a network interruption.
+
+**Compare usage.** `POST /api/operations/usage` records the operator's provider totals for one of the last seven UTC dates in `usage_reports`. The browser shows provider counts minus local reservations. Changing the comparison never modifies request accounting. No billing credentials or account-level API are used.
 
 ### Execution contracts
 
@@ -81,6 +118,22 @@ The API returns up to five previews. The server holds at most 32 result sets in 
 
 PDF files pass through a local extraction worker with a 20-second timeout. The endpoint checks the file type and size and returns page-labelled text. The UI saves this through the ordinary text-source path. The database retains extracted content and its digest. Image-only pages are marked and a document with no selectable text is rejected.
 
+### Compare claims before proceeding
+
+`select_sources` shares the source budget across documents, preserving a short opening and ranking overlapping passages from the whole document by matches with the outcome, strategy, action and recent disputed claims. Extracted PDF page markers travel with selected passages. An excerpt is partial evidence. Keyword selection can miss paraphrases or context.
+
+When AI review is enabled, two or more sources whose IDs differ from the last reviewed set trigger comparison. Reviews record the supplied source and observation IDs. With no human observations or measurements, the provider can return only a summary and source conflicts. A review with observations can add lessons and a state assessment. Only eligible unresolved actions allow verdicts. The application validates all citations before applying the review.
+
+Both user reports and model proposals must name two distinct sources in the trajectory. Open issues in `evidence_conflicts` hold automatic dispatch, AI planning, assessment and completion. Manual investigation remains available. A decision appends one human observation and a matching row in `resolutions`. The model receives the latest 12 issues and associated decisions. A changed source or decision invalidates an in-flight reasoning context. The evidence keeps both original claims.
+
+### Workspace recovery
+
+1. `POST /api/backups` copies SQLite with its online backup API. The application checks the schema, table set, integrity, foreign keys and absence of running work. The filename contains a UTC timestamp and SHA-256 digest. The workspace database and private backup files stay outside version control.
+2. Preview reopens a named local copy read-only, verifies its digest and reports the commitment and trajectory count on each side. A one-use preview token is bound to the selected name and a fingerprint of live rows. Only trusted, unchanged schema 4 files belong in this folder.
+3. `POST /api/restore` requires that token and the exact confirmation `RESTORE`. Inside the write lock, the server repeats validation and rejects changed live data, active workers or a different owner. A matching live commitment must be paused. It writes a verified rollback copy before replacing any live rows.
+4. One transaction reloads rows into the existing schema with deferred foreign key checks. The application reinstates the original history triggers, pauses the restored owner, increments its generation and verifies the result. Any failure rolls back the transaction. The server clears temporary search previews and rotates the browser write token on success.
+5. `carried_calls` preserves the prior installation's provider reservation IDs, UTC dates and available action links. Counting the union with restored calls prevents an older backup from resetting allowances or counting the same request twice. A queued action matching a known prior paid dispatch becomes failed and needs a manual retry. A different installation may lack later records. Human review before resuming remains essential.
+
 ### Why these changes matter
 
 The first version retained artifacts but omitted them from the next reasoning context. The model now receives excerpts of up to four recent outputs and eight recent tool results. General observations can change the working state even when the user has not yet performed a planned action. The reviewed observation IDs keep the scheduler from repeatedly evaluating the same evidence.
@@ -89,7 +142,7 @@ The first live writing exercise showed how an apparently helpful explanation can
 
 ### Storage and limits
 
-SQLite schema version 3 adds the append-only `search_calls` ledger and time index. It preserves version 1 and 2 records, including version 2 execution policies, strategy history, receipts and evidence reviews. Older policies default to an empty list of approved queries. The JSON record includes definition revisions, lesson decisions, the execution history and current policy. Permission changes appear in timeline events. Use a stopped database copy for restoration.
+SQLite schema version 4 adds schedule decisions, model action links, carried reservations, provider comparisons and source disputes with decisions. The upgrade retains schema 1–3 records and grants. The trajectory JSON includes its decision history, evidence, receipts and schedule checks. Workspace totals and rollback copies stay separate. A prior schema requires a pre-upgrade copy for downgrade.
 
 The worker allows one running job per trajectory with a 15-minute lease. The Anthropic adapter limits each run to eight requests and uses the configured daily limit. Each draft retry consumes another call. Structured validation can request one corrected response using field diagnostics. Every attempt checks the original run and budget. Timestamp ties use SQLite row order so steps stay in plan order. The research adapter is limited to search. No tool executes arbitrary code, reads unselected filesystem paths or sends messages. AI features send the selected trajectory context to Anthropic.
 

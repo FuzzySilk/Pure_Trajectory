@@ -151,8 +151,9 @@ def test_schedule_restart_limit_and_restore(tmp_path, rt, monkeypatch):
     second = Runtime(Engine(Store(config.data_dir)), NoAI(), config)
     try:
         exhausted = due(second, tid, monkeypatch)
-        assert exhausted["activity"] == "blocked" and "limit" in exhausted["runs"][-1]["detail"]
-        assert len(due(second, tid, monkeypatch)["runs"]) == 2 and calls == [QUERY]
+        assert exhausted["activity"] == "waiting_for_budget" and "limit" in exhausted["runs"][-1]["detail"]
+        second.tick()
+        assert len(second.engine.snapshot(tid)["runs"]) == 2 and calls == [QUERY]
         directory = tmp_path / "restored"
         directory.mkdir()
         with second.store.connection() as src, closing(sqlite3.connect(directory / "trajectory.db")) as dest:
@@ -163,7 +164,7 @@ def test_schedule_restart_limit_and_restore(tmp_path, rt, monkeypatch):
     restored = Runtime(Engine(Store(directory)), NoAI(), config)
     try:
         assert restored.engine.snapshot(tid)["status"] == "COMMITTED"
-        restored.engine.resume(tid)
+        assert restored.engine.snapshot(tid)["activity"] == "waiting_for_budget"
         config.search_limit = 2
         done = due(restored, tid, monkeypatch)
         assert len(done["search_calls"]) == len(done["tool_receipts"]) == 2

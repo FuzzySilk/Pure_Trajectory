@@ -28,11 +28,30 @@ See [validation](VALIDATION.md) for the live trial, offline tests and limits of 
 | Research public information | Optional Brave Search, exact automatic query approvals, ephemeral previews and user findings with URLs | Inspect a proposed query, open a source and save a finding. Check that raw results remain out of exports. |
 | Read documents | Extract page-labelled text locally from a PDF | Confirm that mixed pages retain their numbers and an image-only file asks for OCR. |
 
-## Next milestone · Validate sustained use
+## 0.4.0 · Sustained Unattended Operation
 
-1. Run an actual multi-day trial across sleep, restart and a UTC budget rollover. Compare local request records with provider usage and document any gaps.
-2. Test research with conflicting original sources. Check attribution and how uncertainty affects the next action. Evaluate retrieval when the relevant information is on a late PDF page.
-3. Add a guided backup and restore workflow with an integrity check, a preview of the restored commitment and rollback on failure.
+The earlier plan combined product changes with a multi-day field trial. The implementation now records enough history to investigate a missed interval, a stopped request or a difference in provider counts. The multi-day trial remains a separate acceptance step.
+
+| Goal | Delivered | How to verify |
+| --- | --- | --- |
+| Recover after downtime | Claim one due slot and its run atomically, count missed intervals and preserve the cadence after sleep. | Race two pollers after 48 hours of simulated downtime. Confirm one receipt, 192 missed intervals and the original next quarter hour. |
+| Keep spending bounded | Track both providers by UTC date, defer fresh steps at a local cap, require manual handling for interrupted paid work and check planning capacity. | Simulate three dates across database reopens and compare each day's calls with its stored reservations. |
+| Explain inactivity | Operations shows the heartbeat, next check, recent decisions and seven days of usage comparisons. | Let the queue empty and check the reason. Enter a provider count and verify the difference without changing the cap. |
+| Handle conflicting sources | Select relevant page excerpts, compare cited claims and wait for a recorded human decision. | Compare a late PDF passage against a bulletin. Resolve the disagreement and verify the next permitted check uses the decision. |
+| Recover a workspace | Verify a local backup, preview ownership, save a recovery copy, restore paused and retain known reservations. | Reject stale previews, changed bytes and a different commitment. Inject a failed restore and verify the previous records and triggers. |
+
+### Field trial
+
+**Status — pending real elapsed time and provider reconciliation.** Automated tests cover synthetic day changes and interruption. The following protocol separates computer availability from paid service behavior.
+
+1. Run `python validate_sustained.py --watch` from the installed environment. Its isolated fixture queues 64 local text checks with an hourly cadence and one permitted action per pass. Keep it running for at least 48 elapsed hours across a UTC midnight. Record the start, sleep and wake times. Allow at least two intervals of sleep, stop it once with Ctrl+C, and restart with the same command. It has no AI or search connection.
+2. Run `python validate_sustained.py --report`. Expect multiple starts and UTC dates, a gap consistent with the sleep period, no burst after wake, one unique successful action per check, and zero provider calls. Investigate any difference before relying on unattended work. Save just the aggregate results in [validation](VALIDATION.md).
+3. Separately, during authorized provider use, choose a small request budget, record the starting dashboard counts, and use **Operations & backups → Compare provider totals** on both sides of midnight UTC. Compare equivalent reporting periods for each provider. Separate other key users, validation workspaces and delayed reporting. Document discrepancies before changing limits.
+4. Rehearse recovery on a second installation with a trusted synthetic backup. Confirm the restored owner is paused, the history is readable and there is no dispatch until resume. Recheck permissions and actual requests made since the backup.
+
+## Next milestone · Field results and reliability
+
+Use the field record to decide whether to add optional start-at-login, failure notifications, automatic backup retention or longer usage history. Measure the cost of reading long timelines before changing how history is stored. Preserve the single commitment and explicit tool approvals through each change.
 
 ## Later extensions
 

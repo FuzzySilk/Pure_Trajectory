@@ -9,6 +9,11 @@ import httpx
 
 from .engine import EngineError
 from .storage import now, uid
+from .operations import reservations
+
+
+class DailySearchLimit(EngineError):
+    pass
 
 
 def public_url(value):
@@ -77,12 +82,12 @@ class Research:
     def reserve(self, conn, run, action_id):
         if not self.available:
             raise EngineError("Brave Search is not configured.", 422)
-        day = now()[:10]
-        calls = conn.execute("SELECT count(*) FROM search_calls WHERE created_at>=?", (day,)).fetchone()[0]
+        stamp = now()
+        calls = reservations(conn, stamp[:10], "search")
         if calls >= self.settings.search_limit:
-            raise EngineError("Daily Brave Search limit reached. Resume after the UTC day changes.")
+            raise DailySearchLimit("Daily Brave Search limit reached.")
         conn.execute("INSERT INTO search_calls VALUES(?,?,?,?,?)",
-                     (uid("search"), run["trajectory_id"], run["id"], action_id, now()))
+                     (uid("search"), run["trajectory_id"], run["id"], action_id, stamp))
 
     def remember(self, tid, aid, results):
         with self._lock:
@@ -102,6 +107,10 @@ class Research:
         for key, (deadline, _) in list(self._cache.items()):
             if time.monotonic() >= deadline:
                 del self._cache[key]
+
+    def clear(self):
+        with self._lock:
+            self._cache.clear()
 
     def prune(self, tid=None):
         with self._lock:

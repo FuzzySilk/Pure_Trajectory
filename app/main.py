@@ -10,8 +10,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Settings
+from .backup import Backups
+from .operations import current_status, usage
 from .engine import CAPABILITIES, Engine, EngineError
-from .models import (CreateTrajectory, DefinitionEdit, SourceInput, ActionSpec, ObservationInput,
+from .models import (RestoreInput, ConflictInput, UsageReport, CreateTrajectory, DefinitionEdit, SourceInput, ActionSpec, ObservationInput,
                      AssessmentInput, ReasonInput, ScheduleInput, SettingsInput, ExecutionPolicy, PDFInput, ResearchNote)
 from .reasoning import Reasoner
 from .runtime import Runtime
@@ -23,6 +25,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
     settings = settings or Settings()
     store = Store(settings.data_dir)
     engine = Engine(store)
+    backups = Backups(store)
     runtime = Runtime(engine, reasoner or Reasoner(settings, store), settings)
     csrf = secrets.token_urlsafe(32)
 
@@ -33,7 +36,7 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
         yield
         runtime.shutdown()
 
-    app = FastAPI(title="Pure Trajectory", version="0.3.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Pure Trajectory", version="0.4.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.engine, app.state.runtime, app.state.settings = engine, runtime, settings
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -88,6 +91,49 @@ def create_app(settings=None, reasoner=None, start_scheduler=True):
         except ValueError as exc:
             raise EngineError(str(exc), 422)
         return settings.public()
+
+    @app.get("/api/operations")
+    def operations():
+        return current_status(store, runtime)
+
+    @app.post("/api/operations/usage")
+    def compare_usage(body: UsageReport):
+        with store.connection(write=True) as conn:
+            if body.day not in {d["day"] for d in usage(conn)}:
+                raise EngineError("Choose a date within the past seven UTC days.", 422)
+            conn.execute("INSERT OR REPLACE INTO usage_reports VALUES(?,?,?)", (body.day, body.model, body.search))
+        return current_status(store, runtime)
+
+    @app.get("/api/backups")
+    def list_backups():
+        return {"backups":backups.list(), "folder":str(backups.folder)}
+
+    @app.post("/api/backups", status_code=201)
+    def create_backup():
+        return {"name":backups.create()}
+
+    @app.post("/api/backups/{name}/preview")
+    def preview_backup(name: str):
+        return backups.preview(name)
+
+    @app.post("/api/restore")
+    def restore(body: RestoreInput):
+        nonlocal csrf
+        result = backups.restore(body.preview)
+        runtime.research.clear()
+        csrf = secrets.token_urlsafe(32)
+        return result
+
+    @app.post("/api/trajectories/{tid}/conflicts")
+    def flag_conflict(tid: str, body: ConflictInput):
+        with store.connection(write=True) as conn:
+            engine.flag_conflict(conn, tid, body, "human")
+        return engine.snapshot(tid)
+
+    @app.post("/api/trajectories/{tid}/conflicts/{cid}/resolve")
+    def resolve_conflict(tid: str, cid: str, body: ReasonInput):
+        engine.resolve_conflict(tid, cid, body.reason)
+        return engine.snapshot(tid)
 
     @app.post("/api/pdf-text")
     def pdf_text(body: PDFInput):

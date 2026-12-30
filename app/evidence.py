@@ -39,3 +39,64 @@ def select_evidence(snapshot):
         chosen[oid] = dict(item, detail=excerpt, excerpted=len(excerpt) < len(item["detail"]))
         remaining -= len(excerpt)
     return [chosen[o["id"]] for o in rows if o["id"] in chosen], pending
+
+
+def conflict_context(snapshot):
+    decisions = {r["conflict_id"]:r["observation_id"] for r in snapshot["resolutions"]}
+    observations = {o["id"]:o["detail"] for o in snapshot["observations"]}
+    result = []
+    for conflict in snapshot["evidence_conflicts"][-12:]:
+        oid = decisions.get(conflict["id"])
+        result.append(dict(conflict, issue=conflict["issue"][:600], decision_id=oid,
+                           decision=observations[oid][:800] if oid else None))
+    return result
+
+
+def excerpt(content, limit, query):
+    """Keep context at the start, then retrieve matching passages with page provenance."""
+    if len(content) <= limit:
+        return content
+    if limit < 500 or not query:
+        return content[:limit]
+    chunks = []
+    page = ""
+    for section in re.split(r"(?m)^(\[Page \d+\])\s*\n", content):
+        if re.fullmatch(r"\[Page \d+\]", section):
+            page = section
+            continue
+        for start in range(0, len(section), 1000):
+            text = section[start:start+1100]
+            hits = terms(text) & query
+            if hits:
+                chunks.append((len(hits), page, text, hits))
+    if not chunks:
+        return content[:limit]
+    prefix = content[:min(2500,limit//3)]
+    result = prefix
+    # Rank by distinct matches and favor fresh terms over repeated boilerplate.
+    seen = set()
+    while chunks and len(result) < limit:
+        best = max(range(len(chunks)), key=lambda i: (len(chunks[i][3] - seen), chunks[i][0]))
+        _, label, text, matched = chunks.pop(best)
+        seen.update(matched)
+        if text in prefix:
+            continue
+        result += "\n\n[Selected excerpt] " + label + "\n" + text
+    return result[:limit]
+
+
+def select_sources(snapshot, focus=""):
+    query = terms(" ".join((snapshot["definition"]["outcome"], snapshot["strategy"] or "", focus,
+                           " ".join(c["issue"] for c in snapshot["evidence_conflicts"][-3:]))))
+    sources = snapshot["sources"]
+    # Distribute a finite budget fairly so a late source is never starved by the first four.
+    remaining = 65000
+    selected = {}
+    for i, source in enumerate(sorted(sources, key=lambda s: len(s["content"]))):
+        limit = min(16000, remaining // (len(sources) - i))
+        body = excerpt(source["content"], limit, query)
+        remaining -= len(body)
+        selected[source["id"]] = dict(id=source["id"], name=source["name"], content=body,
+                                      excerpted=len(source["content"]) > limit,
+                                      original_characters=len(source["content"]))
+    return [selected[s["id"]] for s in sources]

@@ -115,17 +115,21 @@ class Engine:
             self.store.event(conn, tid, "resumed", "Trajectory resumed.")
 
     def _stop_runs(self, conn, tid):
+        active = conn.execute("SELECT id FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone()
         conn.execute("UPDATE runs SET status='cancelled',finished_at=? WHERE trajectory_id=? AND status='running'", (now(), tid))
-        self.recover_actions(conn, tid)
+        self.recover_actions(conn, tid, active["id"] if active else None)
 
     @staticmethod
-    def recover_actions(conn, tid):
-        # A reserved search may already have reached Brave when a worker stops.
-        # Only an explicit retry may issue another request for that action.
+    def recover_actions(conn, tid, run_id):
+        # Match the exact paid step even if consecutive actions share a timestamp.
+        # Schema 3 had no action link for model calls. Recover those conservatively.
         conn.execute("""UPDATE actions SET status=CASE WHEN EXISTS (
-                        SELECT 1 FROM search_calls s WHERE s.action_id=actions.id)
+                        SELECT 1 FROM search_calls s WHERE s.action_id=actions.id) OR EXISTS (
+                        SELECT 1 FROM model_calls m LEFT JOIN model_dispatches d ON d.call_id=m.id
+                        WHERE m.run_id=? AND m.purpose='artifact'
+                        AND (d.action_id=actions.id OR d.call_id IS NULL))
                         THEN 'failed' ELSE 'queued' END
-                        WHERE trajectory_id=? AND status='running'""", (tid,))
+                        WHERE trajectory_id=? AND status='running'""", (run_id, tid))
 
     def cancel(self, tid, reason):
         with self.store.connection(write=True) as conn:
@@ -313,10 +317,44 @@ class Engine:
                          (tid, tid))
             self.store.event(conn, tid, "lesson_" + decision, "Lesson " + lid + " " + decision + ".")
 
+    @staticmethod
+    def check_conflicts(conn, tid):
+        if conn.execute("""SELECT 1 FROM evidence_conflicts c LEFT JOIN resolutions r ON r.conflict_id=c.id
+                           WHERE c.trajectory_id=? AND r.id IS NULL""", (tid,)).fetchone():
+            raise EngineError("Resolve conflicting sources in Evidence & lessons first.")
+
+    def flag_conflict(self, conn, tid, request, origin):
+        self.require(conn, tid, ("COMMITTED",))
+        a, b = sorted((request.source_a, request.source_b))
+        if conn.execute("SELECT count(*) FROM sources WHERE trajectory_id=? AND id IN (?,?)",
+                        (tid, a, b)).fetchone()[0] != 2:
+            raise EngineError("Select two different sources from this trajectory.", 422)
+        if conn.execute("""SELECT 1 FROM evidence_conflicts WHERE trajectory_id=? AND source_a=?
+                        AND source_b=? AND issue=?""", (tid, a, b, request.issue)).fetchone():
+            return
+        conn.execute("INSERT INTO evidence_conflicts VALUES(?,?,?,?,?,?,?)",
+                     (uid("conflict"), tid, a, b, request.issue, origin, now()))
+        self.store.event(conn, tid, "source_conflict", request.issue)
+
+    def resolve_conflict(self, tid, cid, reason):
+        with self.store.connection(write=True) as conn:
+            self.require(conn, tid, ("COMMITTED",))
+            record = conn.execute("""SELECT c.* FROM evidence_conflicts c LEFT JOIN resolutions r ON r.conflict_id=c.id
+                                    WHERE c.id=? AND c.trajectory_id=? AND r.id IS NULL""", (cid, tid)).fetchone()
+            if not record:
+                raise EngineError("This conflict is unavailable or already resolved.")
+            oid, stamp = uid("obs"), now()
+            detail = "Source decision: " + reason
+            conn.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)",
+                         (oid,tid,None,None,detail,None,None,"human",stamp))
+            conn.execute("INSERT INTO resolutions VALUES(?,?,?,?,?)", (uid("decision"),tid,cid,oid,stamp))
+            self.store.event(conn, tid, "observation", detail)
+
     def assess(self, tid, request):
         with self.store.connection(write=True) as conn:
             row = self.require(conn, tid, ("COMMITTED",))
             definition = Definition.parse_raw(row["definition"])
+            self.check_conflicts(conn, tid)
             criterion = next((item for item in definition.criteria if item.id == request.criterion_id), None)
             if criterion is None:
                 raise EngineError("Completion criterion not found.", 422)
@@ -342,6 +380,7 @@ class Engine:
         with self.store.connection(write=True) as conn:
             row = self.require(conn, tid, ("COMMITTED",))
             definition = Definition.parse_raw(row["definition"])
+            self.check_conflicts(conn, tid)
             for criterion in definition.criteria:
                 assessment = conn.execute("SELECT * FROM assessments WHERE trajectory_id=? AND criterion_id=? AND version=? ORDER BY created_at DESC,rowid DESC LIMIT 1", (tid, criterion.id, row["version"])).fetchone()
                 if not assessment or not assessment["satisfied"]:
@@ -365,7 +404,9 @@ class Engine:
             due = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat() if minutes else None
             if conn.execute("SELECT 1 FROM runs WHERE trajectory_id=? AND status='running'", (tid,)).fetchone():
                 raise EngineError("Pause work before changing a schedule during a run.")
-            conn.execute("UPDATE trajectories SET schedule_minutes=?,next_review=? WHERE id=?", (minutes, due, tid))
+            conn.execute("""UPDATE trajectories SET schedule_minutes=?,next_review=?,
+                         activity=CASE WHEN activity='waiting_for_budget' THEN 'ready' ELSE activity END
+                         WHERE id=?""", (minutes, due, tid))
             saved = conn.execute("SELECT body FROM execution_policies WHERE trajectory_id=?", (tid,)).fetchone()
             # Preserve v1 API behavior for callers that only submit a cadence, but
             # never override an explicit local-only choice.

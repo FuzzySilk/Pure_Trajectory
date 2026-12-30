@@ -210,8 +210,18 @@ class StateAssessment(Contract):
     evidence_ids: List[Key] = Field(..., min_items=1, max_items=30)
 
 
-class EvidenceReview(Contract):
+class ConflictInput(Contract):
+    source_a: Key
+    source_b: Key
+    issue: Text
+
+
+class SourceReview(Contract):
+    conflicts: List[ConflictInput] = Field(default_factory=list, max_items=3)
     summary: Text
+
+
+class EvidenceReview(SourceReview):
     lessons: List[LessonProposal] = Field(default_factory=list, max_items=3)
     state_assessment: Optional[StateAssessment] = None
 
@@ -251,6 +261,17 @@ class PDFInput(Contract):
 class ResearchNote(Contract):
     url: constr(strip_whitespace=True, min_length=1, max_length=2048)
     note: Text
+
+
+class RestoreInput(Contract):
+    preview: Key
+    confirmation: Literal["RESTORE"]
+
+
+class UsageReport(Contract):
+    day: constr(regex=r"^\d{4}-\d{2}-\d{2}$")
+    model: conint(strict=True, ge=0, le=100000000)
+    search: conint(strict=True, ge=0, le=100000000)
 
 
 class SettingsInput(Contract):

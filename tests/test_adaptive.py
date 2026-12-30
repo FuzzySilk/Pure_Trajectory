@@ -51,7 +51,7 @@ def run(rt, tid, kind="adaptive", aid=None):
 def due(rt, tid, monkeypatch):
     with rt.store.connection(write=True) as conn:
         conn.execute("UPDATE trajectories SET next_review='2001-01-01' WHERE id=?", (tid,))
-    monkeypatch.setattr(rt, "submit", lambda t, k: run(rt, t, k))
+    monkeypatch.setattr(rt, "_dispatch", rt.perform)
     rt.tick()
     return rt.engine.snapshot(tid)
 
@@ -303,7 +303,7 @@ def test_v1_database_preserves_existing_commitment_on_upgrade(tmp_path):
     assert saved["activity"] == "paused" and saved["generation"] == 4
     assert not saved["execution_policy"]["tools"] and not saved["tool_receipts"]
     with Store(directory).connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO trajectories SELECT 'other',original_request,definition,version,generation,status,"
                          "activity,strategy,schedule_minutes,next_review,created_at,updated_at,closed_at,closing_note FROM trajectories")

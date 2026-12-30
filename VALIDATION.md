@@ -1,4 +1,34 @@
-# Verification record — Pure Trajectory 0.3.0
+# Verification record — Pure Trajectory 0.4.0
+
+## Sustained Unattended Operation
+
+All 79 offline tests passed on Windows with Python 3.10 in both the development environment and a fresh virtual environment installed from the staged source tree. Dependency checks, Python compilation and all four browser script syntax checks passed. First startup in the clean environment had no credentials or trajectories. The development environment reported a Starlette pending deprecation warning for its multipart import.
+
+The local upgrade started from an idle 0.3 installation. The schema 3 backup passed its integrity check. The upgraded server reported 0.4.0, an advancing heartbeat, schema 4, a clean integrity check and no foreign key violations.
+
+### Schedule and spending
+
+Two competing scheduler instances in a test database encountered 192 missed quarter-hour intervals. They created one scheduled run, one receipt and one next due time on the original cadence. Injecting a write failure before the check was recorded left the due time and run table unchanged.
+
+Separate model and search tests advanced a controlled clock across three UTC days with a new runtime and database connection each day. With a one-request allowance, each produced one distinct receipt per day. The next eligible request waited for reset. The tests used simulated provider responses. Additional cases cover a pause during a model request, the two-call minimum for planning, and an allowance exhausted during a draft correction.
+
+### Conflicting claims
+
+A generated 24-page PDF passed through the local extraction worker. A relevant deadline beyond character 16,000 retained its page 24 label in the selected excerpt. A simulated evaluator compared it with a bulletin, stopped the queued check and waited for a human decision. The next review received the decision and the permitted text check passed.
+
+A separate live Anthropic exercise used fictional page-labelled minutes and a bulletin with competing May 2027 dates. The first attempt tried to cite a document as lesson evidence. The engine rejected the citation. A narrower response schema now allows only conflicts and a summary when no eligible observations exist. The repeat identified both supplied sources, the late page and both dates, and held the queued action with zero receipts. The two attempts used three model requests in temporary databases. This exercise tested the comparison stage with synthetic documents. It did not establish the accuracy of arbitrary source retrieval.
+
+### Recovery and browser checks
+
+In a disposable browser workspace the live scheduler combined 11 missed intervals. The Operations view showed the recent check. The browser exercise flagged a disagreement, saved a decision, created a backup and confirmed the restore control was unavailable while a commitment was active. After pausing and confirming, the restored owner stayed paused and a recovery copy appeared.
+
+Offline tests exercise fresh-directory recovery, an interrupted restore after row replacement, trigger preservation, a damaged copy, a stale preview, a mismatched owner and browser token rotation. Restoring the same earlier queue twice also checks that paid action IDs stay out of automatic dispatch and that request totals survive.
+
+### Remaining field evidence
+
+Two starts of the offline runner in separate processes recorded exactly one due check, one unique hit and no provider requests. A real multi-day run through sleep and wake, a comparison against both provider dashboards and a separate-machine recovery still require the [field trial](ROADMAP.md#field-trial). No live user trajectory was restored or used as a test.
+
+## 0.3.0 · Historical verification
 
 ## Research and evidence
 

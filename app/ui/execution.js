@@ -31,7 +31,7 @@ function executionPanel(t, unavailable) {
     <p>${selected.length ? escape(selected.join(" · ")) : "Choose which tools may run together on this trajectory."}</p>
     ${selected.length ? `<small>Up to ${policy.max_actions} per pass · ${policy.review_with_ai && state.settings.connected ? "AI review and planning" : "Queued work only"}</small>` : ""}
     ${pending ? `<div class="review-needed">${button("tab",`Review ${pending} proposed lesson${pending===1?"":"s"} →`,"text",'data-tab="evidence"')}</div>` : ""}
-    <div class="action-footer">${selected.length ? button("adaptive","Run a pass","primary small",disabled(unavailable || pending || t.activity === "blocked")) : ""}
+    <div class="action-footer">${selected.length ? button("adaptive","Run a pass","primary small",disabled(unavailable || pending || conflictsOpen(t).length || t.activity === "blocked")) : ""}
     ${button("execution-settings",selected.length ? "Manage tools" : "Choose tools",selected.length ? "small" : "primary small",disabled(active))}</div>
     ${last ? `<p class="run-summary">${escape(last.detail)}<br><small>${date(last.finished_at)}</small></p>` : ""}
     <small>${escape(next)}</small></section>`;

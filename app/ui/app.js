@@ -37,6 +37,10 @@ function toast(message, error=false) {
 
 async function bootstrap() {
   const data = await api("/bootstrap");
+  if(state.token && state.token!==data.token) {
+    location.reload();
+    throw new Error("The workspace changed. Reloading…");
+  }
   state.token = data.token;
   state.trajectories = data.trajectories;
   state.settings = data.settings;
@@ -101,6 +105,8 @@ function renderWorkspace() {
   main.innerHTML = `<div class="workspace-head"><div><div class="badge ${t.status.toLowerCase()}">${escape(t.status === "COMMITTED" ? label(t.activity) : t.status)}</div><h1>${escape(t.definition.title)}</h1><p>${escape(t.definition.outcome)}</p></div><div class="head-buttons">${controls}</div></div>
     ${running ? `<div class="notice running-banner"><span class="spinner"></span>Working on this trajectory. Results will appear here when the run finishes.</div>` : ""}
     ${t.activity === "blocked" ? `<div class="notice warning">${escape(t.runs.filter(r => ["failed","interrupted"].includes(r.status)).at(-1)?.detail || "Work needs attention.")} Your commitment is preserved.</div>` : ""}
+    ${committed && conflictsOpen(t).length ? `<div class="notice warning">Automatic work and completion are on hold. ${button("tab","Review conflicting sources →","text small",'data-tab="evidence"')}</div>` : ""}
+    ${t.activity==="waiting_for_budget" ? `<div class="notice">Daily request limit reached. Next scheduled check ${date(t.next_review)}. ${button("operations","View usage","text small")}</div>` : ""}
     ${paused ? `<div class="notice">This trajectory is paused and still owns the engine. You can continue recording evidence.</div>` : ""}
     ${archived ? `<div class="archived-note">${t.status === "COMPLETED" ? "✓ Outcome verified. The engine is available for your next trajectory." : "Trajectory cancelled. Its history and unfinished work are preserved."}<br><small>${escape(t.closing_note || "")} · ${date(t.closed_at)}</small></div>` : ""}
     <div class="flow" aria-label="Trajectory feedback loop">${phases.map((p,i) => `<div class="flow-step ${i===phase ? "current" : ""}"><span class="num">${i+1}</span>${p}</div>${i<6 ? '<span class="flow-arrow">→</span>' : ""}`).join("")}</div>
@@ -122,10 +128,10 @@ function renderWork(t) {
     ${workingState ? `<div class="panel"><div class="panel-title"><h2>What the evidence says now</h2></div><p class="strategy">${escape(workingState.current_state)}</p><small>AI assessment based on ${workingState.evidence_ids.length} recorded observations. The original definition is preserved.</small></div>` : ""}
     ${t.artifacts.length ? `<div class="panel"><div class="panel-title"><h2>Working artifacts</h2><small>${t.artifacts.length} created</small></div>${t.artifacts.map(a => `<div class="file-row"><div class="file-name">▤ ${escape(a.title)}</div>${button("view-artifact","Read →","text",`data-id="${a.id}"`)}</div>`).join("")}</div>` : ""}
     ${closed.length ? `<div class="panel"><div class="panel-title"><h2>Previous actions</h2><small>${closed.length} recorded</small></div>${closed.slice().reverse().map(a => renderAction(a,t)).join("")}</div>` : ""}</div>
-    <aside>${committed ? executionPanel(t,unavailable) : ""}<div class="panel"><div class="panel-title"><h2>Completion evidence</h2><span class="pill">${verified} / ${t.definition.criteria.length}</span></div><p class="progress-caption">What needs to be true for this outcome.</p>${t.definition.criteria.map(c => {const check=checks[c.id]; const done=check?.satisfied && !check?.stale; return `<div class="criterion"><h3><span class="check ${done ? "verified" : ""}">${done ? "✓" : "○"}</span>${escape(c.description)}</h3><p>${escape(c.evidence_required)}</p><small>${done ? "Verified with recorded evidence" : check?.stale ? "New evidence — review again" : check ? "Not yet satisfied" : "Awaiting evidence"}</small>${committed ? `<br>${button("assess","Review evidence →","text",`data-id="${c.id}"`)}` : ""}</div>`;}).join("")}<div class="completion-foot">${committed ? button("complete","Verify completion & release ↗","primary wide",disabled(verified !== t.definition.criteria.length || t.runs.some(r=>r.status==="running"))) : `<small>${t.status === "COMPLETED" ? "Completion preserved in the archive." : "Completion requires an active commitment."}</small>`}</div></div>
+    <aside>${committed ? executionPanel(t,unavailable) : ""}<div class="panel"><div class="panel-title"><h2>Completion evidence</h2><span class="pill">${verified} / ${t.definition.criteria.length}</span></div><p class="progress-caption">What needs to be true for this outcome.</p>${t.definition.criteria.map(c => {const check=checks[c.id]; const done=check?.satisfied && !check?.stale; return `<div class="criterion"><h3><span class="check ${done ? "verified" : ""}">${done ? "✓" : "○"}</span>${escape(c.description)}</h3><p>${escape(c.evidence_required)}</p><small>${done ? "Verified with recorded evidence" : check?.stale ? "New evidence — review again" : check ? "Not yet satisfied" : "Awaiting evidence"}</small>${committed ? `<br>${button("assess","Review evidence →","text",`data-id="${c.id}"`)}` : ""}</div>`;}).join("")}<div class="completion-foot">${committed ? button("complete","Verify completion & release ↗","primary wide",disabled(conflictsOpen(t).length || verified !== t.definition.criteria.length || t.runs.some(r=>r.status==="running"))) : `<small>${t.status === "COMPLETED" ? "Completion preserved in the archive." : "Completion requires an active commitment."}</small>`}</div></div>
     ${gaps.length ? `<div class="panel"><div class="panel-title"><h2>Gaps to close</h2></div><ul class="simple-list">${gaps.map(g => `<li>↗ ${escape(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="panel"><div class="panel-title"><h2>Review cadence</h2></div>${committed ? `<form id="schedule-form" class="schedule-row"><label for="schedule-minutes">Review</label><select id="schedule-minutes" name="minutes">${[[0,"Manually"],[15,"Every 15 minutes"],[60,"Hourly"],[1440,"Daily"],[10080,"Weekly"]].map(([v,l]) => `<option value="${v}"${t.schedule_minutes===v ? " selected" : ""}>${l}</option>`).join("")}</select><button type="submit" class="btn small">Save</button></form>
-    <label class="check-option"><input type="checkbox" form="schedule-form" name="review_with_ai"${t.execution_policy.review_with_ai?" checked":""}><span>Use AI for reviews and planning</span></label>` : ""}<p class="small-note">${t.execution_policy.scheduled ? "Scheduled passes can run the tools you selected." : "Tools wait for you until scheduled execution is enabled."}  AI review applies to scheduled and on-demand passes and uses your Anthropic account. Keep the application running for scheduled work.</p></div></aside></div>`;
+    <label class="check-option"><input type="checkbox" form="schedule-form" name="review_with_ai"${t.execution_policy.review_with_ai?" checked":""}><span>Use AI for reviews and planning</span></label>` : ""}<p class="small-note">${t.execution_policy.scheduled ? "Scheduled passes can run the tools you selected." : "Tools wait for you until scheduled execution is enabled."}  AI review applies to scheduled and on-demand passes and uses your Anthropic account. Keep the application running for scheduled work.</p>${scheduleSummary(t)}</div></aside></div>`;
 }
 
 function renderAction(a,t) {
@@ -167,7 +173,7 @@ function collectDefinition() {
 }
 
 function renderEvidence(t) {
-  return `<div class="workspace-grid"><div><div class="panel"><div class="panel-title"><h2>Observed reality</h2>${button("observe","＋ Record evidence","text",disabled(t.status==="DRAFT"))}</div>${reviewCoverage(t)}${t.observations.slice().reverse().map(o=>`<div class="evidence-item"><div class="item-date">${date(o.created_at)} · ${escape(label(o.origin))}</div><p>${escape(o.detail)}</p>${o.metric ? `<span class="pill">${escape(o.metric)}: ${o.value}</span>` : ""}<small>${escape(o.id)}</small></div>`).join("") || '<div class="empty-state"><h3>Let reality speak.</h3><p>Record results, measurements, feedback, and changes as they happen.</p></div>'}</div><div class="panel"><div class="panel-title"><h2>Supporting material</h2>${["DRAFT","COMMITTED"].includes(t.status) ? button("add-source","＋ Add material","text") : ""}</div>${t.sources.map(s=>`<div class="file-row"><span class="file-name">▤ ${escape(s.name)}<br><small>${s.content.length.toLocaleString()} characters · ${date(s.created_at)}</small></span>${button("view-source","Read →","text",`data-id="${s.id}"`)}</div>`).join("") || '<p class="small-note">Add text, Markdown, CSV, JSON, or PDF files as context.</p>'}<p class="small-note">Only extracted page text is saved for PDFs. AI uses bounded, explicitly marked excerpts when material is large.</p></div></div>
+  return `<div class="workspace-grid"><div>${conflictPanel(t)}<div class="panel"><div class="panel-title"><h2>Observed reality</h2>${button("observe","＋ Record evidence","text",disabled(t.status==="DRAFT"))}</div>${reviewCoverage(t)}${t.observations.slice().reverse().map(o=>`<div class="evidence-item"><div class="item-date">${date(o.created_at)} · ${escape(label(o.origin))}</div><p>${escape(o.detail)}</p>${o.metric ? `<span class="pill">${escape(o.metric)}: ${o.value}</span>` : ""}<small>${escape(o.id)}</small></div>`).join("") || '<div class="empty-state"><h3>Let reality speak.</h3><p>Record results, measurements, feedback, and changes as they happen.</p></div>'}</div><div class="panel"><div class="panel-title"><h2>Supporting material</h2>${["DRAFT","COMMITTED"].includes(t.status) ? button("add-source","＋ Add material","text") : ""}</div>${t.sources.map(s=>`<div class="file-row"><span class="file-name">▤ ${escape(s.name)}<br><small>${s.content.length.toLocaleString()} characters · ${date(s.created_at)}</small></span>${button("view-source","Read →","text",`data-id="${s.id}"`)}</div>`).join("") || '<p class="small-note">Add text, Markdown, CSV, JSON, or PDF files as context.</p>'}<p class="small-note">Only extracted page text is saved for PDFs. AI uses bounded, explicitly marked excerpts when material is large.</p></div></div>
     <aside><div class="panel"><div class="panel-title"><h2>Lessons</h2>${button("evaluate","✧ Evaluate","text",disabled(!state.settings.connected || t.status!=="COMMITTED" || t.activity==="paused" || t.runs.some(r=>r.status==="running")))}</div>${t.lessons.slice().reverse().map(l=>`<div class="lesson-card"><div class="action-meta"><span>${escape(l.status)}</span><span>${escape(l.body.confidence)} confidence</span></div><p>${escape(l.body.text)}</p><small>${escape(l.body.applicability)}</small><details><summary>Supporting evidence</summary>${l.body.evidence_ids.map(id=>`<p>${escape(t.observations.find(o=>o.id===id)?.detail || id)}</p>`).join("")}</details>${l.status==="proposed" && t.status==="COMMITTED" ? `<div class="action-footer">${button("accept-lesson","Accept","small",`data-id="${l.id}"`)}${button("reject-lesson","Reject","text",`data-id="${l.id}"`)}</div>` : ""}</div>`).join("") || '<div class="empty-state"><div class="empty-symbol">↻</div><h3>Learn from the result.</h3><p>Evidence-backed lessons appear here for review. Accepted lessons inform the next plan.</p></div>'}</div><div class="panel"><h2>Prediction evaluations</h2>${t.evaluations.slice(-12).reverse().map(e=>`<div class="evidence-item"><span class="badge">${escape(e.verdict)}</span><p>${escape(e.body.explanation)}</p><small>${escape(e.origin)} · ${date(e.created_at)}</small></div>`).join("") || '<p class="small-note">An unobserved outcome stays unknown.</p>'}</div></aside></div>`;
 }
 
@@ -204,7 +210,7 @@ function showAction() {
 
 function showSettings() {
   const s = state.settings;
-  modal("Settings & connection", "AI helps prepare, plan, critique, evaluate, and draft. Your application owns the records.", `<form id="settings-form"><div class="notice">${s.connected ? "An Anthropic key is configured. Leave the key field empty to keep it." : "Connect your Anthropic API key to enable AI work. Manual work is available now."}</div>${field("settings-key","Anthropic API key","","password",false)}${field("settings-model","Model",s.model)}${field("settings-limit","Maximum model calls per UTC day",s.daily_call_limit,"number")}<p class="small-note">When you run AI work, the selected trajectory's context is sent to Anthropic. The key is saved in this project's local .env file and is never returned to the browser. Your account's API charges apply.</p><div class="notice"><strong>Brave Search</strong> · ${s.search_connected ? "Key configured" : "No key configured"}<br>Up to ${s.search_limit} searches per UTC day. Set BRAVE_SEARCH_API_KEY in .env and restart to change the connection.</div><p class="small-note">Data directory: ${escape(s.data_directory)}</p>${modalActions("Save connection")}</form>`);
+  modal("Settings & connection", "AI helps prepare, plan, critique, evaluate, and draft. Your application owns the records.", `<form id="settings-form"><div class="notice">${s.connected ? "An Anthropic key is configured. Leave the key field empty to keep it." : "Connect your Anthropic API key to enable AI work. Manual work is available now."}</div>${field("settings-key","Anthropic API key","","password",false)}${field("settings-model","Model",s.model)}${field("settings-limit","Maximum model calls per UTC day",s.daily_call_limit,"number")}<p class="small-note">When you run AI work, the selected trajectory's context is sent to Anthropic. The key is saved in this project's local .env file and is never returned to the browser. Your account's API charges apply.</p>${button("operations","Operations, usage & backups →","text small")}<div class="notice"><strong>Brave Search</strong> · ${s.search_connected ? "Key configured" : "No key configured"}<br>Up to ${s.search_limit} searches per UTC day. Set BRAVE_SEARCH_API_KEY in .env and restart to change the connection.</div><p class="small-note">Data directory: ${escape(s.data_directory)}</p>${modalActions("Save connection")}</form>`);
 }
 
 async function refresh() {
@@ -240,6 +246,15 @@ async function handleAction(target) {
   const id = target.dataset.id;
   if (action === "close") {dialog.close();return;}
   if (action === "settings") {showSettings();return;}
+  if (action === "operations") return showOperations();
+  if (action === "usage") return showUsage(target.dataset.day);
+  if (action === "backups") return showBackups();
+  if (action === "make-backup") {
+    await api("/backups",{});await showBackups();toast("Backup saved and verified.");return;
+  }
+  if (action === "preview-backup") return previewBackup(target.dataset.name);
+  if (action === "flag-conflict") return flagConflict();
+  if (action === "resolve-conflict") return resolveConflict(id);
   if (action === "tab") {
     if (state.tab === "definition" && state.current.status === "DRAFT") state.draft = collectDefinition();
     state.tab = target.dataset.tab;renderWorkspace();return;
@@ -330,7 +345,18 @@ async function handleSubmit(form) {
     dialog.close();await refresh();toast("Execution permissions saved for this trajectory.");return;
   }
   if (form.id==="schedule-form") {await change("schedule",{minutes:Number(get("minutes")),review_with_ai:data.has("review_with_ai")});toast("Review cadence saved.");return;}
+  if(form.id==="usage-form") {
+    await api("/operations/usage",{day:form.dataset.day,model:Number(get("model")),search:Number(get("search"))});
+    await showUsage(form.dataset.day);toast("Comparison saved.");return;
+  }
+  if(form.id==="restore-form") {
+    if(get("confirmation")!=="RESTORE")throw new Error("Type RESTORE to confirm replacement.");
+    await api("/restore",{preview:form.dataset.preview,confirmation:"RESTORE"});
+    location.replace(location.pathname+"?restored=1");return;
+  }
   let path, body;
+  if(form.id==="conflict-form"){path="conflicts";body={source_a:get("source-a"),source_b:get("source-b"),issue:get("issue")};}
+  if(form.id==="resolve-form"){path=`conflicts/${form.dataset.id}/resolve`;body={reason:get("reason")};}
   if (form.id==="search-form") {path=`actions/${form.dataset.id}/execute`;body={};}
   if (form.id==="note-form") {path=`actions/${form.dataset.id}/notes`;body={url:get("source-url"),note:get("source-finding")};}
   if (form.id==="cancel-form") {path="cancel";body={reason:get("cancel-reason")};}
@@ -415,6 +441,6 @@ async function poll() {
 }
 
 (async()=>{
-  try{await bootstrap();const id=location.hash.slice(1);if(id && state.trajectories.some(t=>t.id===id))await loadTrajectory(id,"work");else if(active())await loadTrajectory(active().id,"work");else renderHome();setInterval(poll,3500);}
+  try{await bootstrap();const id=location.hash.slice(1);if(id && state.trajectories.some(t=>t.id===id))await loadTrajectory(id,"work");else if(active())await loadTrajectory(active().id,"work");else renderHome();if(location.search==="?restored=1"){history.replaceState(null,"",location.pathname+location.hash);toast("Workspace restored. A recovery copy is available in Backups.");}setInterval(poll,3500);}
   catch(error){main.innerHTML=`<div class="notice error">${escape(error.message)} Reload once the local server is running.</div>`;}
 })();

@@ -2,11 +2,11 @@
 
 A dynamic AI planning and execution engine that pursues one goal at a time, compares predictions with real outcomes, and adapts through evidence. It stays committed until completion or cancellation, then becomes available for the next goal.
 
-**Version 0.3.0 · Research & Evidence** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
+**Version 0.4.0 · Sustained Unattended Operation** runs locally with Python, SQLite and a browser. [Architecture and flow](Pure_Trajectory_Architecture.md) · [Development plan](ROADMAP.md) · [Validation](VALIDATION.md)
 
 You can run a single tool, start a bounded pass or opt into scheduled execution for one trajectory. Select the tools it may use and how many steps it can take. Human tasks, lesson decisions and final acceptance stay with you.
 
-**Upgrading from 0.1 or 0.2** — Stop the old server and back up the data directory. Install the updated requirements in the existing environment for PDF support. The first launch adds tables automatically. Existing commitments, records and tool grants are preserved. Web search starts without automatic permission. Restore the backup if you return to an earlier version.
+**Upgrading from 0.1–0.3** — Stop the old server and copy the data directory to a safe location. Install the requirements in the existing environment. The first launch adds schema 4 tables and keeps your commitments, records and existing grants. Review permissions and the cadence before resuming. With AI review enabled, an existing set of two or more documents can trigger a one-time comparison because earlier reviews did not record source IDs. Use the pre-upgrade copy to return to an older version.
 
 ## Start
 
@@ -58,6 +58,8 @@ Up to five links appear per query. The server keeps previews in memory for up to
 
 **Review longer histories.** Evidence & lessons shows how many observations have been included in AI reviews. The model can receive excerpts. Pending observations are processed in batches before replanning. Full records stay in the local database.
 
+**Resolve conflicting sources** under **Evidence & lessons → Source conflicts**. You can flag two sources yourself. With AI review enabled, a new set of two or more documents can trigger a comparison before automatic work. The model sees the opening and selected relevant passages, including page labels where available. Excerpts may miss important text. Check the originals, then choose **Record decision** and explain which claim to use and why. The decision becomes evidence. Open conflicts hold automatic work, new AI plans, assessments and completion. You can still investigate with individual tools.
+
 ## Use a trajectory
 
 1. Describe the outcome on the opening screen. Add supporting `.txt`, `.md`, `.markdown`, `.csv`, `.json`, or `.pdf` files by selecting or dropping them into the input area.
@@ -99,7 +101,14 @@ Up to five links appear per query. The server keeps previews in memory for up to
 
 Choose a cadence under **Review cadence**. The default is manual. Select **Use AI for reviews and planning** to allow new evidence to trigger AI reviews and a new plan when the queue is empty. This setting is shared with on-demand passes. New trajectories start with AI reviews off. Existing 0.1 schedules retain AI reviews until you change the setting. To run permitted actions on a schedule, also enable **Run these tools on each scheduled review** in **Manage tools**. For offline scheduled execution select only local tools and leave AI review off. Switching the cadence back to manual turns scheduled dispatch off. Pausing keeps the commitment and stops new work.
 
-The application must remain running for scheduled reviews. The schedule persists across restarts. Runs have a 15-minute recovery lease, a maximum of eight model calls, a 90-second model timeout and a separate 20-second search timeout. If a process is lost, expired runs become interrupted and the same commitment can resume. Pausing or cancelling fences off late results immediately. An interrupted search may already have used provider quota. It requires explicit review before retrying.
+The application must remain running for scheduled reviews. The schedule persists across restarts. Runs have a 15-minute recovery lease, a maximum of eight model calls, a 90-second model timeout and a separate 20-second search timeout. If a process is lost, expired runs become interrupted and the same commitment can resume. Pausing or cancelling fences off late results immediately. A reserved search or draft may already have reached its provider. Review any failed action before retrying it.
+
+### Leave a trajectory running
+
+1. Start with a short queue and one action per pass. Check the exact tool grants and any approved search strings. Set a cadence, enable scheduled execution and make a backup while the worker is idle.
+2. Open **Operations & backups** to check the scheduler heartbeat, next due time, recent decisions, skipped intervals and daily allowances. The server polls every 15 seconds. Sleep or downtime produces at most one catch-up pass at the next eligible check. The schedule then continues on its original interval. The computer must be awake and the server running. This version installs no startup service.
+3. If a fresh scheduled step lacks daily allowance, the engine waits until the next UTC day or a later scheduled review. Planning needs room for both a proposal and a critique. An unusable planning limit, a partially paid revision or a provider error needs your attention. A deferred check does not guarantee successful delivery.
+4. Use **Compare provider totals** to enter request counts from each provider for the same UTC day. The last seven days show local reservations, reported requests and the difference. These are workspace counts. Other apps, validation runs, failed requests and delayed provider reporting can cause differences. This comparison makes no account API calls and never changes the limits.
 
 ## What this version can do
 
@@ -130,7 +139,12 @@ All durable records and artifact content live in `data/trajectory.db`. The backg
 
 The repository includes source code, tests, documentation, and an empty `.env.example`. Git ignores `.env` and its variants, local data, exports, artifacts, backups, database files (including SQLite journal files), logs, virtual environments, and generated caches. Keep personal source material and exports under `data/` or the ignored `exports/` directory. If you set `TRAJECTORY_DATA_DIR` to a different directory inside the repository, add that directory to `.gitignore` before committing.
 
-For a complete backup, stop the application and copy the entire `data` directory. Keep `.env` separately if you need to preserve the connection. Trajectory exports provide readable snapshots but are not yet importable backups. Do not delete `trajectory.db` to switch goals; use completion or cancellation.
+### Back up and restore
+
+- Open **Operations & backups → Backups & restore → Create verified backup** when no run is in progress. It saves all trajectories, text, evidence, permissions, outputs and request records in a single SQLite file under `data/backups/` by default. Files are unencrypted. Copy them to secure separate storage and preserve `.env` separately. A JSON export is for reading.
+- To recover, place a trusted schema 4 backup in that folder with its original filename. Select **Preview** and check the trajectory count and current commitment on both sides. A checksum detects accidental changes. It cannot establish who created a file.
+- Pause the matching commitment first. If a different commitment owns the engine, finish or cancel it before restoring. Type `RESTORE` to replace the **whole workspace**. The app saves a **Before restore** copy, verifies the result and starts restored work paused. Check permissions, evidence and queued steps before resuming. A restored queued action with a known later model or search reservation is marked failed for manual review. Check for work performed elsewhere since the backup and skip any duplicate steps before resuming.
+- To undo, preview the **Before restore** copy and follow the same steps. Local request counts survive a restore on the same installation. A new installation only knows what was captured in the backup. Check provider totals separately before relying on its remaining allowance.
 
 ## Checks
 
@@ -139,6 +153,7 @@ For a complete backup, stop the application and copy the entire `data` directory
 node --check app/ui/app.js
 node --check app/ui/execution.js
 node --check app/ui/research.js
+node --check app/ui/operations.js
 ```
 
 Node.js is only needed for the optional JavaScript syntax check; the application has no frontend build step. On macOS or Linux, use `.venv/bin/python` for the test command.
@@ -151,12 +166,16 @@ Run `python validate_adaptation.py --live` only if you want the optional live pr
 
 The optional `python validate_research.py --live` exercise uses synthetic sensor data and up to seven billable model requests in a separate temporary database. It disables web search for the exercise.
 
+For the offline endurance exercise, run `python validate_sustained.py --once` to create an isolated workspace under `data/sustained-trial/` and check the first action. Run `python validate_sustained.py --watch` to continue hourly until 64 checks have completed. Stop with Ctrl+C and restart with the same command. Use `--report` for the current totals. It never reads your application settings or uses a provider. See [the trial protocol](ROADMAP.md#field-trial) for what to verify.
+
 ## Source layout
 
 ```text
 app/capabilities.py Tool registry and local text, search and CSV handlers
 app/research.py     Brave search, transient previews and request limits
-app/evidence.py     Observation selection and review backlog
+app/evidence.py     Source excerpts, conflict decisions and review backlog
+app/operations.py   Scheduler timing, request totals and recent checks
+app/backup.py       Verified workspace copies, preview and transactional restore
 app/pdf_text.py     Page-labelled PDF extraction worker
 app/models.py       Validated definitions, plans, observations, evaluations
 app/storage.py      Canonical records, constraints, immutable history

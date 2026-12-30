@@ -1,4 +1,13 @@
 @charset "UTF-8";
+.ops-status{display:grid;gap:6px;background:var(--paper);padding:15px;border-radius:9px;overflow-wrap:anywhere;margin:12px 0}
+.ops-heading,.ops-usage>div,.ops-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ops-heading{margin:22px 0 10px}.ops-heading h3,.ops-log p,.ops-summary p{margin:4px 0}
+.ops-usage{margin:14px 0 8px}.ops-usage progress{accent-color:var(--green);width:100%;height:10px}
+.ops-actions{justify-content:flex-start}.ops-log,.ops-summary{border-top:1px solid var(--line);padding:12px 0 6px;overflow-wrap:anywhere}
+.ops-table{width:100%;margin:12px 0 24px;border-collapse:collapse;font-size:13px}
+.ops-table td,.ops-table th{padding:7px 3px;text-align:left;border-bottom:1px solid var(--line)}
+.ops-table .btn{padding:3px 0}.source-links{margin-bottom:8px}.source-links .btn{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:480px){.ops-table,.ops-table .btn{font-size:11px}.ops-table td,.ops-table th{padding:6px 1px}}
 .web-result{padding:16px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .web-result a{font-weight:600;font-size:16px}
 .web-result small,.tool-output small{display:block;color:var(--muted);margin:6px 0}
